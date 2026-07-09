@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Profile — US Stock Tracker</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Inter', sans-serif; background: #0a0e17; color: #e4e9f2; min-height: 100vh; padding: 40px 20px; }
+    .container { max-width: 640px; margin: 0 auto; }
+    .card { background: #131826; border: 1px solid #232b40; border-radius: 12px; padding: 32px; margin-bottom: 20px; }
+    .card h2 { font-size: 18px; font-weight: 600; margin-bottom: 20px; }
+    .info-row { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #232b40; }
+    .info-row:last-child { border-bottom: none; }
+    .info-label { color: #7a8499; font-size: 14px; }
+    .info-value { font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 500; }
+    .api-key-box { display: flex; gap: 8px; align-items: center; }
+    .api-key-box code { font-family: 'JetBrains Mono', monospace; font-size: 13px; background: #0a0e17; padding: 6px 12px; border-radius: 6px; border: 1px solid #232b40; word-break: break-all; }
+    .btn { padding: 8px 16px; border: 1px solid #232b40; background: #171d2e; color: #7a8499; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; text-decoration: none; }
+    .btn:hover { color: #e4e9f2; border-color: #16a34a; }
+    .btn-danger { color: #dc2626; border-color: rgba(220,38,38,0.3); }
+    .btn-danger:hover { color: #fca5a5; border-color: #dc2626; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+    .header h1 { font-size: 28px; }
+    .nav-links { display: flex; gap: 12px; }
+    .cash-display { font-size: 32px; font-weight: 700; color: #16a34a; font-family: 'JetBrains Mono', monospace; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>Profile</h1>
+      <div class="nav-links">
+        <a href="/trading" class="btn">Trading</a>
+        <a href="/" class="btn">Dashboard</a>
+        <a href="/logout" class="btn btn-danger">Logout</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Account Info</h2>
+      <div class="info-row">
+        <span class="info-label">Username</span>
+        <span class="info-value">{{ user.username }}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Email</span>
+        <span class="info-value">{{ user.email }}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Paper Trading Balance</span>
+        <span class="cash-display">${{ "%.2f"|format(user.cash_balance) }}</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Member Since</span>
+        <span class="info-value">{{ user.created_at.strftime('%Y-%m-%d') if user.created_at else '—' }}</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Your API Key</h2>
+      <p style="color:#7a8499;font-size:13px;margin-bottom:16px;">Use this key for programmatic access to the trading API.</p>
+      <div class="api-key-box">
+        <code id="apiKey">{{ user.api_key }}</code>
+        <button class="btn" onclick="copyKey()">Copy</button>
+        <button class="btn btn-danger" onclick="regenerateKey()">Regenerate</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function copyKey() {
+      const key = document.getElementById('apiKey').textContent;
+      navigator.clipboard.writeText(key).then(() => {
+        alert('API key copied to clipboard');
+      });
+    }
+
+    async function regenerateKey() {
+      if (!confirm('Are you sure? Your old key will stop working immediately.')) return;
+      try {
+        const res = await fetch('/api/auth/regenerate-key', { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('apiKey').textContent = data.api_key;
+          alert('New API key generated');
+        }
+      } catch (e) {
+        alert('Failed to regenerate key');
+      }
+    }
+  </script>
+</body>
+</html>

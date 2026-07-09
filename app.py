@@ -27,7 +27,11 @@ from urllib.parse import urljoin
 import requests
 from websocket import WebSocketApp
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, session, redirect, url_for, flash
+
+from models import db, User, Order, Position, Transaction
+from auth import login_required, login_required_json, get_current_user, authenticate_user, register_user
+import trading_engine
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -90,6 +94,17 @@ LIVE_BUFFER_SECONDS = int(os.getenv("LIVE_BUFFER_SECONDS", "300"))
 MAX_LIVE_MINUTE_POINTS = int(os.getenv("MAX_LIVE_MINUTE_POINTS", "10080"))
 
 app = Flask(__name__)
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret-change-in-production-abc123")
+
+# ── Database configuration ───────────────────────────────────────────────────
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{os.path.join(os.getcwd(), 'data', 'stocktracker.db')}")
+app.config["SQLALCHEMY_DATABASE_URI"] = DATABASE_URL
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True}
+db.init_app(app)
+
+with app.app_context():
+    db.create_all()
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Thread-safe state
@@ -253,6 +268,13 @@ def _ingest_live_second_bar(symbol, sec_bar):
             _live_minute_bucket[symbol] = _merge_minute_bar(None, sec_bar)
 
         _update_quote_from_live_bar(symbol, sec_bar)
+
+    # Process trading orders after each tick (outside _lock)
+    try:
+        with app.app_context():
+            trading_engine.process_tick(symbol, sec_bar["c"], sec_bar.get("ts", now_ts))
+    except Exception as e:
+        logging.warning("[trading-engine] tick processing error for %s: %s", symbol, e)
 
 
 def _ingest_live_trade_tick(symbol, trade_tick):
@@ -1430,6 +1452,192 @@ def api_history_day(day):
         return jsonify({"day": day, "data": data})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Auth & User Routes
+# ─────────────────────────────────────────────────────────────────────────────
+@app.route("/register", methods=["GET", "POST"])
+def register_page():
+    if request.method == "POST":
+        data = request.form
+        username = data.get("username", "").strip()
+        email = data.get("email", "").strip()
+        password = data.get("password", "")
+        success, result = register_user(username, email, password)
+        if success:
+            session["user_id"] = result.id
+            flash("Registration successful! Welcome.")
+            return redirect(url_for("profile_page"))
+        flash(result)
+    return render_template("register.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login_page():
+    if request.method == "POST":
+        data = request.form
+        username_or_email = data.get("username", "").strip()
+        password = data.get("password", "")
+        user = authenticate_user(username_or_email, password)
+        if user:
+            session["user_id"] = user.id
+            return redirect(url_for("profile_page"))
+        flash("Invalid credentials")
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("index"))
+
+
+@app.route("/profile")
+@login_required
+def profile_page():
+    return render_template("profile.html", user=request.current_user)
+
+
+# ── Auth API endpoints (JSON) ────────────────────────────────────────────────
+@app.route("/api/auth/register", methods=["POST"])
+def api_register():
+    data = request.get_json() or {}
+    success, result = register_user(
+        data.get("username", "").strip(),
+        data.get("email", "").strip(),
+        data.get("password", ""),
+    )
+    if success:
+        session["user_id"] = result.id
+        return jsonify({"success": True, "user": result.to_dict()})
+    return jsonify({"success": False, "error": result}), 400
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_login():
+    data = request.get_json() or {}
+    user = authenticate_user(data.get("username", "").strip(), data.get("password", ""))
+    if user:
+        session["user_id"] = user.id
+        return jsonify({"success": True, "user": user.to_dict()})
+    return jsonify({"success": False, "error": "Invalid credentials"}), 401
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def api_logout():
+    session.clear()
+    return jsonify({"success": True})
+
+
+@app.route("/api/auth/me")
+@login_required_json
+def api_me():
+    return jsonify({"user": request.current_user.to_dict()})
+
+
+@app.route("/api/auth/regenerate-key", methods=["POST"])
+@login_required_json
+def api_regenerate_key():
+    import secrets
+    request.current_user.api_key = f"sk_live_{secrets.token_hex(24)}"
+    db.session.commit()
+    return jsonify({"success": True, "api_key": request.current_user.api_key})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Trading Routes
+# ─────────────────────────────────────────────────────────────────────────────
+@app.route("/trading")
+@login_required
+def trading_page():
+    return render_template("trading.html", user=request.current_user)
+
+
+@app.route("/api/trading/order", methods=["POST"])
+@login_required_json
+def api_create_order():
+    data = request.get_json() or {}
+    symbol = data.get("symbol", "")
+    side = data.get("side", "")
+    order_type = data.get("order_type", "")
+    quantity = int(data.get("quantity", 0))
+    limit_price = data.get("limit_price")
+    if limit_price:
+        limit_price = float(limit_price)
+
+    success, result = trading_engine.create_order(
+        request.current_user.id, symbol, side, order_type, quantity, limit_price
+    )
+    if success:
+        return jsonify({"success": True, "order": result.to_dict()})
+    return jsonify({"success": False, "error": result}), 400
+
+
+@app.route("/api/trading/order/<int:order_id>/cancel", methods=["POST"])
+@login_required_json
+def api_cancel_order(order_id):
+    success, result = trading_engine.cancel_order(request.current_user.id, order_id)
+    if success:
+        return jsonify({"success": True, "order": result.to_dict()})
+    return jsonify({"success": False, "error": result}), 400
+
+
+@app.route("/api/trading/orders")
+@login_required_json
+def api_get_orders():
+    status_filter = request.args.get("status")
+    query = Order.query.filter_by(user_id=request.current_user.id)
+    if status_filter:
+        query = query.filter(Order.status.in_(status_filter.split(",")))
+    orders = query.order_by(Order.created_at.desc()).limit(100).all()
+    return jsonify({"orders": [o.to_dict() for o in orders]})
+
+
+@app.route("/api/trading/positions")
+@login_required_json
+def api_get_positions():
+    positions = Position.query.filter_by(user_id=request.current_user.id).all()
+    # Attach current price from cache
+    result = []
+    for p in positions:
+        d = p.to_dict()
+        quote = _cache.get("quotes", {}).get(p.symbol, {})
+        d["current_price"] = quote.get("price")
+        d["market_value"] = (quote.get("price") or 0) * p.quantity
+        d["unrealized_pnl"] = ((quote.get("price") or 0) - p.avg_cost) * p.quantity if p.quantity > 0 else 0
+        result.append(d)
+    return jsonify({"positions": result})
+
+
+@app.route("/api/trading/transactions")
+@login_required_json
+def api_get_transactions():
+    txns = Transaction.query.filter_by(user_id=request.current_user.id) \
+        .order_by(Transaction.created_at.desc()).limit(100).all()
+    return jsonify({"transactions": [t.to_dict() for t in txns]})
+
+
+@app.route("/api/trading/portfolio")
+@login_required_json
+def api_get_portfolio():
+    user = request.current_user
+    positions = Position.query.filter_by(user_id=user.id).all()
+    total_position_value = 0
+    total_cost = 0
+    for p in positions:
+        quote = _cache.get("quotes", {}).get(p.symbol, {})
+        current_price = quote.get("price") or 0
+        total_position_value += current_price * p.quantity
+        total_cost += p.avg_cost * p.quantity
+
+    return jsonify({
+        "cash_balance": round(user.cash_balance, 2),
+        "positions_value": round(total_position_value, 2),
+        "total_value": round(user.cash_balance + total_position_value, 2),
+        "total_cost": round(total_cost, 2),
+        "unrealized_pnl": round(total_position_value - total_cost, 2),
+    })
 
 
 # ─────────────────────────────────────────────────────────────────────────────

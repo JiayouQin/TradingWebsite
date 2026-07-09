@@ -249,6 +249,79 @@
     }
     .action-btn:hover { color: var(--text); border-color: rgba(22,163,74,0.45); }
     .chart-body { padding: 14px 18px 18px; height: 100%; min-height: 0; position: relative; flex: 1; }
+
+    .chart-trade-menu {
+      position: fixed;
+      display: none;
+      width: 280px;
+      background: var(--card-bg-2);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      box-shadow: 0 18px 30px rgba(0, 0, 0, 0.45);
+      z-index: 2000;
+      padding: 14px;
+    }
+    .chart-trade-menu.show { display: block; }
+    .chart-trade-title { font-size: 13px; font-weight: 700; margin-bottom: 10px; }
+    .chart-trade-title .dim { color: var(--text-dim); font-weight: 500; }
+    .trade-form-row { display: flex; gap: 8px; margin-bottom: 8px; }
+    .trade-form-group { flex: 1; }
+    .trade-form-group label {
+      display: block;
+      font-size: 10px;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+      color: var(--text-dim);
+      margin-bottom: 4px;
+    }
+    .trade-form-group select,
+    .trade-form-group input {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--card-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    .trade-form-group input:focus,
+    .trade-form-group select:focus {
+      outline: none;
+      border-color: rgba(22,163,74,0.65);
+    }
+    .chart-trade-actions { display: flex; gap: 8px; margin-top: 10px; }
+    .trade-btn {
+      flex: 1;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .trade-btn-submit { background: #16a34a; color: #fff; }
+    .trade-btn-cancel { background: var(--bg); color: var(--text-dim); border: 1px solid var(--card-border); }
+    .chart-trade-toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      font-size: 12px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--card-border);
+      background: var(--card-bg-2);
+      color: var(--text);
+      z-index: 2100;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .chart-trade-toast.show { opacity: 1; transform: translateY(0); }
+    .chart-trade-toast.success { border-color: rgba(22,163,74,0.6); color: #bbf7d0; }
+    .chart-trade-toast.error { border-color: rgba(220,38,38,0.7); color: #fecaca; }
+
     @media (max-width: 720px) {
       .container { padding: 16px; }
       thead th, tbody td { padding: 12px 14px; }
@@ -271,6 +344,9 @@
         </div>
       </div>
       <div class="header-right">
+        <a href="/trading" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">Trading</a>
+        <a href="/login" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">Login</a>
+        <a href="/register" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">Register</a>
         <span class="mode-badge live" id="modeBadge">LIVE</span>
         <span class="status-badge">
           <span class="status-dot live" id="statusDot"></span>
@@ -331,6 +407,43 @@
     </div>
   </div>
 
+  <div id="chartTradeMenu" class="chart-trade-menu" role="dialog" aria-label="Quick trade menu">
+    <div class="chart-trade-title">
+      Quick Trade <span class="dim" id="tradeMenuSymbol">—</span>
+    </div>
+    <div class="trade-form-row">
+      <div class="trade-form-group">
+        <label>Side</label>
+        <select id="tradeMenuSide">
+          <option value="BUY">BUY</option>
+          <option value="SELL">SELL</option>
+        </select>
+      </div>
+      <div class="trade-form-group">
+        <label>Type</label>
+        <select id="tradeMenuType">
+          <option value="MARKET">MARKET</option>
+          <option value="LIMIT">LIMIT</option>
+        </select>
+      </div>
+      <div class="trade-form-group">
+        <label>Qty</label>
+        <input id="tradeMenuQty" type="number" min="1" step="1" value="10">
+      </div>
+    </div>
+    <div class="trade-form-row" id="tradeMenuLimitRow">
+      <div class="trade-form-group">
+        <label>Limit Price</label>
+        <input id="tradeMenuLimit" type="number" min="0.01" step="0.01" placeholder="0.00">
+      </div>
+    </div>
+    <div class="chart-trade-actions">
+      <button class="trade-btn trade-btn-submit" id="tradeMenuSubmit" type="button">Place Order</button>
+      <button class="trade-btn trade-btn-cancel" id="tradeMenuCancel" type="button">Close</button>
+    </div>
+  </div>
+  <div id="chartTradeToast" class="chart-trade-toast" aria-live="polite"></div>
+
   <script>
     const stockBody    = document.getElementById('stockBody');
     const statusDot    = document.getElementById('statusDot');
@@ -346,6 +459,17 @@
     const rangeControls = document.getElementById('rangeControls');
     const precisionControls = document.getElementById('precisionControls');
     const resetZoomBtn = document.getElementById('resetZoomBtn');
+    const trendChartCanvas = document.getElementById('trendChart');
+    const chartTradeMenu = document.getElementById('chartTradeMenu');
+    const chartTradeToast = document.getElementById('chartTradeToast');
+    const tradeMenuSymbol = document.getElementById('tradeMenuSymbol');
+    const tradeMenuSide = document.getElementById('tradeMenuSide');
+    const tradeMenuType = document.getElementById('tradeMenuType');
+    const tradeMenuQty = document.getElementById('tradeMenuQty');
+    const tradeMenuLimitRow = document.getElementById('tradeMenuLimitRow');
+    const tradeMenuLimit = document.getElementById('tradeMenuLimit');
+    const tradeMenuSubmit = document.getElementById('tradeMenuSubmit');
+    const tradeMenuCancel = document.getElementById('tradeMenuCancel');
 
     let stocksMeta = [];
     let currentQuotes = {};
@@ -357,6 +481,7 @@
     let lastGoodQuotes = {};
     let liveTradeBufferBySymbol = {};
     let liveSecondBufferBySymbol = {};
+    let tradeToastTimer = null;
 
     const RANGE_OPTIONS = ['1D', '1W', '1M', '1Y', '5Y', 'YTD'];
     const PRECISION_OPTIONS = ['minute', 'hour', 'day', 'live'];
@@ -364,6 +489,11 @@
     function fmtPrice(p) {
       if (p == null || isNaN(p)) return '--';
       return '$' + Number(p).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function fmtPriceNumber(p) {
+      const n = Number(p);
+      if (!Number.isFinite(n)) return null;
+      return Number(n.toFixed(2));
     }
     function getLastDealPrice(quote) {
       // Use only the real backend quote schema: backend normalizes the
@@ -512,6 +642,118 @@
       // Safety cap for UI rendering.
       if (points.length > 600) return points.slice(-600);
       return points;
+    }
+
+    function showTradeToast(message, type = 'success') {
+      if (!chartTradeToast) return;
+      if (tradeToastTimer) clearTimeout(tradeToastTimer);
+      chartTradeToast.textContent = message;
+      chartTradeToast.className = `chart-trade-toast show ${type}`;
+      tradeToastTimer = setTimeout(() => {
+        chartTradeToast.className = 'chart-trade-toast';
+      }, 2800);
+    }
+
+    function closeTradeMenu() {
+      if (!chartTradeMenu) return;
+      chartTradeMenu.classList.remove('show');
+    }
+
+    function syncTradeMenuLimitVisibility() {
+      const orderType = tradeMenuType?.value || 'MARKET';
+      if (tradeMenuLimitRow) {
+        tradeMenuLimitRow.style.display = orderType === 'LIMIT' ? 'flex' : 'none';
+      }
+    }
+
+    function openTradeMenuForChartEvent(evt) {
+      if (!chartTradeMenu || !selectedSymbol || !chart) return;
+      evt.preventDefault();
+
+      const yScale = chart.scales?.y;
+      const rawY = yScale ? yScale.getValueForPixel(evt.offsetY) : null;
+      const chartPrice = fmtPriceNumber(rawY);
+      const quotePrice = fmtPriceNumber(getLastDealPrice(currentQuotes?.[selectedSymbol] || null));
+      const clickedPrice = chartPrice || quotePrice;
+
+      if (!clickedPrice) {
+        showTradeToast('No valid price at clicked point.', 'error');
+        return;
+      }
+
+      tradeMenuSymbol.textContent = `${selectedSymbol} @ ${fmtPrice(clickedPrice)}`;
+      tradeMenuQty.value = '10';
+      tradeMenuType.value = 'MARKET';
+      tradeMenuSide.value = 'BUY';
+      tradeMenuLimit.value = clickedPrice.toFixed(2);
+      syncTradeMenuLimitVisibility();
+
+      chartTradeMenu.classList.add('show');
+
+      const menuRect = chartTradeMenu.getBoundingClientRect();
+      const margin = 10;
+      let x = evt.clientX;
+      let y = evt.clientY;
+      if (x + menuRect.width + margin > window.innerWidth) {
+        x = window.innerWidth - menuRect.width - margin;
+      }
+      if (y + menuRect.height + margin > window.innerHeight) {
+        y = window.innerHeight - menuRect.height - margin;
+      }
+      x = Math.max(margin, x);
+      y = Math.max(margin, y);
+      chartTradeMenu.style.left = `${x}px`;
+      chartTradeMenu.style.top = `${y}px`;
+    }
+
+    async function submitTradeFromMenu() {
+      if (!selectedSymbol) {
+        showTradeToast('Pick a stock first.', 'error');
+        return;
+      }
+
+      const side = (tradeMenuSide?.value || '').toUpperCase();
+      const orderType = (tradeMenuType?.value || '').toUpperCase();
+      const quantity = parseInt(tradeMenuQty?.value || '0', 10);
+      const limitPrice = fmtPriceNumber(tradeMenuLimit?.value);
+
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        showTradeToast('Quantity must be greater than 0.', 'error');
+        return;
+      }
+      if (orderType === 'LIMIT' && (!Number.isFinite(limitPrice) || limitPrice <= 0)) {
+        showTradeToast('Limit orders require a valid limit price.', 'error');
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/trading/order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbol: selectedSymbol,
+            side,
+            order_type: orderType,
+            quantity,
+            limit_price: orderType === 'LIMIT' ? limitPrice : null,
+          }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+          if (res.status === 401) {
+            showTradeToast('Please login first to place orders.', 'error');
+            return;
+          }
+          showTradeToast(data.error || 'Order failed', 'error');
+          return;
+        }
+
+        closeTradeMenu();
+        showTradeToast(`Order placed: ${side} ${quantity} ${selectedSymbol} (${orderType})`, 'success');
+      } catch (err) {
+        showTradeToast('Network error while placing order.', 'error');
+      }
     }
     function renderTable() {
       const rows = stocksMeta.map(s => {
@@ -901,6 +1143,26 @@
 
     // Pre-initialize chart on page load (panel is always visible)
     initChart();
+
+    if (trendChartCanvas) {
+      trendChartCanvas.addEventListener('contextmenu', openTradeMenuForChartEvent);
+    }
+    if (tradeMenuType) {
+      tradeMenuType.addEventListener('change', syncTradeMenuLimitVisibility);
+      syncTradeMenuLimitVisibility();
+    }
+    if (tradeMenuCancel) tradeMenuCancel.addEventListener('click', closeTradeMenu);
+    if (tradeMenuSubmit) tradeMenuSubmit.addEventListener('click', submitTradeFromMenu);
+
+    document.addEventListener('click', (evt) => {
+      if (!chartTradeMenu?.classList.contains('show')) return;
+      if (chartTradeMenu.contains(evt.target)) return;
+      closeTradeMenu();
+    });
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Escape') closeTradeMenu();
+    });
+    window.addEventListener('resize', closeTradeMenu);
 
     async function selectSymbol(symbol) {
       selectedSymbol = symbol;

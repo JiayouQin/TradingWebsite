@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trading — US Stock Tracker</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root { --bg:#0a0e17; --card:#131826; --border:#232b40; --text:#e4e9f2; --dim:#7a8499; --green:#16a34a; --red:#dc2626; }
+    body { font-family: 'Inter', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    .header h1 { font-size: 24px; }
+    .nav-links { display: flex; gap: 12px; }
+    .btn { padding: 8px 16px; border: 1px solid var(--border); background: #171d2e; color: var(--dim); border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; text-decoration: none; }
+    .btn:hover { color: var(--text); border-color: var(--green); }
+    .btn-danger { color: var(--red); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+    @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+    .card h2 { font-size: 16px; margin-bottom: 16px; }
+    .portfolio-stats { display: grid; grid-template-columns: repeat(3,1fr); gap: 16px; margin-bottom: 20px; }
+    @media (max-width:600px){ .portfolio-stats{grid-template-columns:1fr;} }
+    .stat { background: var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; }
+    .stat .label { font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:0.5px; }
+    .stat .value { font-size:24px; font-weight:700; margin-top:6px; font-family:'JetBrains Mono',monospace; }
+    .stat .value.green { color:var(--green); }
+    .stat .value.red { color:var(--red); }
+    .form-row { display:flex; gap:12px; margin-bottom:12px; flex-wrap:wrap; }
+    .form-group { flex:1; min-width:120px; }
+    .form-group label { display:block; font-size:12px; color:var(--dim); margin-bottom:4px; }
+    .form-group select, .form-group input { width:100%; padding:10px 12px; background:var(--bg); border:1px solid var(--border); border-radius:6px; color:var(--text); font-size:14px; font-family:inherit; }
+    .form-group input:focus, .form-group select:focus { outline:none; border-color:var(--green); }
+    .btn-buy { background:var(--green); color:#fff; border:none; }
+    .btn-buy:hover { background:#15803d; }
+    .btn-sell { background:var(--red); color:#fff; border:none; }
+    .btn-sell:hover { background:#b91c1c; }
+    .order-btn { padding:12px 24px; border-radius:8px; font-size:15px; font-weight:600; cursor:pointer; font-family:inherit; border:none; flex:1; }
+    table { width:100%; border-collapse:collapse; }
+    th { text-align:left; padding:8px 12px; font-size:11px; text-transform:uppercase; color:var(--dim); border-bottom:1px solid var(--border); }
+    td { padding:10px 12px; font-size:13px; border-bottom:1px solid var(--border); }
+    td.mono { font-family:'JetBrains Mono',monospace; }
+    .status-badge { display:inline-block; padding:2px 8px; border-radius:4px; font-size:11px; font-weight:600; }
+    .status-open { background:rgba(240,160,32,0.14); color:#f0a020; }
+    .status-partial { background:rgba(22,163,74,0.14); color:#16a34a; }
+    .status-filled { background:rgba(122,132,153,0.14); color:#7a8499; }
+    .status-cancelled { background:rgba(220,38,38,0.14); color:#dc2626; }
+    .side-buy { color:var(--green); font-weight:600; }
+    .side-sell { color:var(--red); font-weight:600; }
+    .cancel-btn { padding:4px 10px; font-size:12px; border:1px solid var(--border); background:var(--bg); color:var(--dim); border-radius:4px; cursor:pointer; }
+    .cancel-btn:hover { border-color:var(--red); color:var(--red); }
+    .flash-msg { position:fixed; top:20px; right:20px; padding:12px 20px; border-radius:8px; font-size:14px; z-index:1000; animation:slideIn 0.3s ease; }
+    .flash-success { background:rgba(22,163,74,0.2); border:1px solid var(--green); color:#bbf7d0; }
+    .flash-error { background:rgba(220,38,38,0.2); border:1px solid var(--red); color:#fca5a5; }
+    @keyframes slideIn { from{transform:translateX(400px);} to{transform:translateX(0);} }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>Paper Trading</h1>
+      <div class="nav-links">
+        <a href="/" class="btn">Dashboard</a>
+        <a href="/profile" class="btn">Profile</a>
+        <a href="/logout" class="btn btn-danger">Logout</a>
+      </div>
+    </div>
+
+    <div class="portfolio-stats">
+      <div class="stat"><div class="label">Cash</div><div class="value" id="cashBalance">—</div></div>
+      <div class="stat"><div class="label">Positions Value</div><div class="value" id="positionsValue">—</div></div>
+      <div class="stat"><div class="label">Total P&L</div><div class="value" id="totalPnl">—</div></div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Place Order</h2>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Symbol</label>
+            <select id="symbolSelect"></select>
+          </div>
+          <div class="form-group">
+            <label>Side</label>
+            <select id="sideSelect">
+              <option value="BUY">BUY</option>
+              <option value="SELL">SELL</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Type</label>
+            <select id="typeSelect">
+              <option value="MARKET">MARKET</option>
+              <option value="LIMIT">LIMIT</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Quantity</label>
+            <input type="number" id="quantityInput" min="1" value="10">
+          </div>
+          <div class="form-group" id="limitPriceGroup" style="display:none;">
+            <label>Limit Price</label>
+            <input type="number" id="limitPriceInput" min="0.01" step="0.01" placeholder="0.00">
+          </div>
+        </div>
+        <div class="form-row">
+          <button class="order-btn btn-buy" onclick="submitOrder('BUY')">Buy</button>
+          <button class="order-btn btn-sell" onclick="submitOrder('SELL')">Sell</button>
+        </div>
+        <p style="font-size:12px;color:var(--dim);margin-top:12px;">
+          Orders are filled when market ticks arrive. Market orders fill immediately at best available price. Limit orders fill when price crosses your limit. Partial fills occur if market depth is insufficient.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>Positions</h2>
+        <table>
+          <thead><tr><th>Symbol</th><th class="right">Qty</th><th class="right">Avg Cost</th><th class="right">Cur Price</th><th class="right">P&L</th></tr></thead>
+          <tbody id="positionsBody"><tr><td colspan="5" style="color:var(--dim);text-align:center;">No positions</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Open Orders</h2>
+        <table>
+          <thead><tr><th>Symbol</th><th>Side</th><th>Type</th><th class="right">Qty</th><th class="right">Filled</th><th>Status</th><th></th></tr></thead>
+          <tbody id="openOrdersBody"><tr><td colspan="7" style="color:var(--dim);text-align:center;">No open orders</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Recent Transactions</h2>
+        <table>
+          <thead><tr><th>Symbol</th><th>Side</th><th class="right">Qty</th><th class="right">Price</th><th class="right">Total</th><th>Time</th></tr></thead>
+          <tbody id="transactionsBody"><tr><td colspan="6" style="color:var(--dim);text-align:center;">No transactions</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentPrices = {};
+
+    async function loadStocks() {
+      try {
+        const res = await fetch('/api/stocks');
+        const data = await res.json();
+        const select = document.getElementById('symbolSelect');
+        select.innerHTML = (data.stocks || []).map(s => `<option value="${s.symbol}">${s.symbol} — ${s.name}</option>`).join('');
+      } catch(e) {}
+    }
+
+    document.getElementById('typeSelect').addEventListener('change', function() {
+      document.getElementById('limitPriceGroup').style.display = this.value === 'LIMIT' ? 'block' : 'none';
+    });
+
+    function showFlash(msg, type) {
+      const el = document.createElement('div');
+      el.className = `flash-msg flash-${type}`;
+      el.textContent = msg;
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 4000);
+    }
+
+    async function submitOrder(side) {
+      const symbol = document.getElementById('symbolSelect').value;
+      const orderType = document.getElementById('typeSelect').value;
+      const quantity = parseInt(document.getElementById('quantityInput').value);
+      const limitPrice = orderType === 'LIMIT' ? parseFloat(document.getElementById('limitPriceInput').value) : null;
+
+      if (!symbol || !quantity || quantity <= 0) { showFlash('Invalid order parameters', 'error'); return; }
+      if (orderType === 'LIMIT' && (!limitPrice || limitPrice <= 0)) { showFlash('Limit orders need a price', 'error'); return; }
+
+      try {
+        const res = await fetch('/api/trading/order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol, side, order_type: orderType, quantity, limit_price: limitPrice })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showFlash(`Order placed: ${side} ${quantity} ${symbol}`, 'success');
+          refreshAll();
+        } else {
+          showFlash(data.error || 'Order failed', 'error');
+        }
+      } catch(e) { showFlash('Network error', 'error'); }
+    }
+
+    async function cancelOrder(orderId) {
+      try {
+        const res = await fetch(`/api/trading/order/${orderId}/cancel`, { method: 'POST' });
+        const data = await res.json();
+        if (data.success) { showFlash('Order cancelled', 'success'); refreshAll(); }
+        else { showFlash(data.error || 'Cancel failed', 'error'); }
+      } catch(e) {}
+    }
+
+    function fmtPrice(p) { return p != null ? '$' + Number(p).toFixed(2) : '--'; }
+
+    async function refreshPortfolio() {
+      try {
+        const res = await fetch('/api/trading/portfolio');
+        const data = await res.json();
+        document.getElementById('cashBalance').textContent = fmtPrice(data.cash_balance);
+        document.getElementById('positionsValue').textContent = fmtPrice(data.positions_value);
+        const pnlEl = document.getElementById('totalPnl');
+        pnlEl.textContent = (data.unrealized_pnl >= 0 ? '+' : '') + fmtPrice(data.unrealized_pnl);
+        pnlEl.className = 'value ' + (data.unrealized_pnl >= 0 ? 'green' : 'red');
+      } catch(e) {}
+    }
+
+    async function refreshPositions() {
+      try {
+        const res = await fetch('/api/trading/positions');
+        const data = await res.json();
+        const body = document.getElementById('positionsBody');
+        const positions = (data.positions || []).filter(p => p.quantity > 0);
+        if (!positions.length) { body.innerHTML = '<tr><td colspan="5" style="color:var(--dim);text-align:center;">No positions</td></tr>'; return; }
+        body.innerHTML = positions.map(p => {
+          const pnl = p.unrealized_pnl || 0;
+          const pnlClass = pnl >= 0 ? 'green' : 'red';
+          return `<tr>
+            <td class="mono"><b>${p.symbol}</b></td>
+            <td class="mono right">${p.quantity}</td>
+            <td class="mono right">${fmtPrice(p.avg_cost)}</td>
+            <td class="mono right">${fmtPrice(p.current_price)}</td>
+            <td class="mono right ${pnlClass}">${pnl >= 0 ? '+' : ''}${fmtPrice(pnl)}</td>
+          </tr>`;
+        }).join('');
+      } catch(e) {}
+    }
+
+    async function refreshOrders() {
+      try {
+        const res = await fetch('/api/trading/orders?status=OPEN,PARTIAL');
+        const data = await res.json();
+        const body = document.getElementById('openOrdersBody');
+        const orders = data.orders || [];
+        if (!orders.length) { body.innerHTML = '<tr><td colspan="7" style="color:var(--dim);text-align:center;">No open orders</td></tr>'; return; }
+        body.innerHTML = orders.map(o => `<tr>
+          <td class="mono"><b>${o.symbol}</b></td>
+          <td class="side-${o.side.toLowerCase()}">${o.side}</td>
+          <td>${o.order_type}</td>
+          <td class="mono right">${o.quantity}</td>
+          <td class="mono right">${o.filled_quantity}/${o.quantity}</td>
+          <td><span class="status-badge status-${o.status.toLowerCase()}">${o.status}</span></td>
+          <td><button class="cancel-btn" onclick="cancelOrder(${o.id})">Cancel</button></td>
+        </tr>`).join('');
+      } catch(e) {}
+    }
+
+    async function refreshTransactions() {
+      try {
+        const res = await fetch('/api/trading/transactions');
+        const data = await res.json();
+        const body = document.getElementById('transactionsBody');
+        const txns = data.transactions || [];
+        if (!txns.length) { body.innerHTML = '<tr><td colspan="6" style="color:var(--dim);text-align:center;">No transactions</td></tr>'; return; }
+        body.innerHTML = txns.slice(0, 20).map(t => `<tr>
+          <td class="mono"><b>${t.symbol}</b></td>
+          <td class="side-${t.side.toLowerCase()}">${t.side}</td>
+          <td class="mono right">${t.quantity}</td>
+          <td class="mono right">${fmtPrice(t.price)}</td>
+          <td class="mono right">${fmtPrice(t.total)}</td>
+          <td style="font-size:11px;color:var(--dim);">${t.created_at ? new Date(t.created_at).toLocaleTimeString() : '—'}</td>
+        </tr>`).join('');
+      } catch(e) {}
+    }
+
+    function refreshAll() { refreshPortfolio(); refreshPositions(); refreshOrders(); refreshTransactions(); }
+
+    loadStocks();
+    refreshAll();
+    setInterval(refreshAll, 5000);
+  </script>
+</body>
+</html>

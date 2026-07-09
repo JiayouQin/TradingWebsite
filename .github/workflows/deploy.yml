@@ -55,7 +55,10 @@ jobs:
               --name stock-dashboard \
               --restart unless-stopped \
               -p 5000:5000 \
-              -e TRADE_DATA_API_KEY=${{ secrets.TRADE_DATA_API_KEY }} \
+              -e MASSIVE_API_KEY=${{ secrets.MASSIVE_API_KEY }} \
+              -e API_BASE=${{ secrets.API_BASE }} \
+              -e MASSIVE_WS_URL=${{ secrets.MASSIVE_WS_URL }} \
+              -v /opt/stock-tracker/data:/app/data \
               ${{ secrets.TENCENT_REGISTRY }}/stock-dashboard:latest
 
             # Clean up old images

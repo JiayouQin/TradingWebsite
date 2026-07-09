@@ -7,6 +7,8 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     :root {
@@ -17,11 +19,11 @@
       --text: #e4e9f2;
       --text-dim: #7a8499;
       --text-dimmer: #565f73;
-      --blue: #2563eb;
-      --blue-bg: rgba(37,99,235,0.14);
+      --blue: #16a34a;
+      --blue-bg: rgba(22,163,74,0.14);
       --red: #dc2626;
       --red-bg: rgba(220,38,38,0.14);
-      --accent: #2563eb;
+      --accent: #16a34a;
       --warn: #f0a020;
       --radius: 12px;
     }
@@ -154,7 +156,7 @@
     }
     tbody tr:last-child { border-bottom: none; }
     tbody tr:hover { background: var(--card-bg-2); }
-    tbody tr.selected { background: rgba(37,99,235,0.14); }
+    tbody tr.selected { background: rgba(22,163,74,0.14); }
     tbody td { padding: 14px 22px; font-size: 14px; white-space: nowrap; }
     tbody td.right { text-align: right; }
     tbody td.mono { font-family: 'JetBrains Mono', monospace; }
@@ -190,6 +192,15 @@
       border-radius: 8px;
       padding: 5px;
     }
+    .precision-controls {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: var(--card-bg-2);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 5px;
+    }
     .range-btn {
       border: 1px solid transparent;
       background: transparent;
@@ -200,12 +211,43 @@
       border-radius: 6px;
       cursor: pointer;
     }
-    .range-btn:hover { color: var(--text); }
-    .range-btn.active {
-      background: rgba(37,99,235,0.20);
-      border-color: rgba(37,99,235,0.45);
-      color: #bfdbfe;
+    .precision-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-dim);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
     }
+    .range-btn:hover { color: var(--text); }
+    .precision-btn:hover { color: var(--text); }
+    .range-btn.active {
+      background: rgba(22,163,74,0.20);
+      border-color: rgba(22,163,74,0.45);
+      color: #bbf7d0;
+    }
+    .precision-btn.active {
+      background: rgba(22,163,74,0.20);
+      border-color: rgba(22,163,74,0.45);
+      color: #bbf7d0;
+    }
+    .precision-btn.disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+    .action-btn {
+      border: 1px solid var(--card-border);
+      background: var(--card-bg-2);
+      color: var(--text-dim);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .action-btn:hover { color: var(--text); border-color: rgba(22,163,74,0.45); }
     .chart-body { padding: 14px 18px 18px; height: 100%; min-height: 0; position: relative; flex: 1; }
     @media (max-width: 720px) {
       .container { padding: 16px; }
@@ -277,6 +319,8 @@
               </div>
             </div>
             <div class="range-controls" id="rangeControls"></div>
+            <div class="precision-controls" id="precisionControls"></div>
+            <button class="action-btn" id="resetZoomBtn" type="button">Reset Zoom</button>
             <div class="chart-meta" id="chartMeta"></div>
           </div>
           <div class="chart-body">
@@ -300,27 +344,179 @@
     const chartSub     = document.getElementById('chartSub');
     const chartMeta    = document.getElementById('chartMeta');
     const rangeControls = document.getElementById('rangeControls');
+    const precisionControls = document.getElementById('precisionControls');
+    const resetZoomBtn = document.getElementById('resetZoomBtn');
 
     let stocksMeta = [];
     let currentQuotes = {};
     let selectedSymbol = null;
     let selectedRange = '1M';
+    let selectedPrecision = 'day';
     let chart = null;
+    let lastTrendSnapshotBySymbol = {};
+    let lastGoodQuotes = {};
+    let liveTradeBufferBySymbol = {};
+    let liveSecondBufferBySymbol = {};
 
     const RANGE_OPTIONS = ['1D', '1W', '1M', '1Y', '5Y', 'YTD'];
+    const PRECISION_OPTIONS = ['minute', 'hour', 'day', 'live'];
 
     function fmtPrice(p) {
       if (p == null || isNaN(p)) return '--';
       return '$' + Number(p).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
+    function getLastDealPrice(quote) {
+      // Use only the real backend quote schema: backend normalizes the
+      // latest deal/trade into `price`.
+      if (!quote || typeof quote !== 'object') return null;
+      const n = Number(quote.price);
+      return Number.isFinite(n) ? n : null;
+    }
     function fmtTime(iso) {
       if (!iso) return '—';
       try { return new Date(iso).toLocaleTimeString(); } catch { return '—'; }
     }
+    function toYmd(date) {
+      const y = date.getUTCFullYear();
+      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(date.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    function toIsoUtc(date) {
+      return date.toISOString();
+    }
+    function precisionLabel(key) {
+      const k = (key || '').toLowerCase();
+      if (k === 'live') return 'LIVE (seconds)';
+      if (k === 'second') return 'Second';
+      if (k === 'minute') return 'Minute';
+      if (k === 'hour') return 'Hour';
+      if (k === 'day') return 'Day';
+      return k || '—';
+    }
+    function uiPrecisionFromApi(selected, apiPrecision) {
+      if ((selected || '').toLowerCase() === 'live') return 'live';
+      return (apiPrecision || selected || 'day').toLowerCase();
+    }
+    function formatXAxisLabel(point, precisionKey) {
+      const d = point?.t ? new Date(point.t) : new Date((point?.ts || 0) * 1000);
+      if (isNaN(d.getTime())) return '—';
+      const pk = (precisionKey || 'day').toLowerCase();
+      if (pk === 'live' || pk === 'second') {
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      }
+      if (pk === 'minute') {
+        return d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      }
+      if (pk === 'hour') {
+        return d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit' });
+      }
+      return d.toLocaleDateString([], { year: '2-digit', month: 'short', day: '2-digit' });
+    }
+    function buildChartSub(rangeKey, precisionKey, extraText = '') {
+      const rangeText = (rangeKey || selectedRange || '1M').toUpperCase();
+      const pText = precisionLabel(precisionKey);
+      return `${rangeText} view · ${pText} precision${extraText ? ' · ' + extraText : ''}`;
+    }
+    function getPrecisionAvailability(rangeKey) {
+      const rk = (rangeKey || '1M').toUpperCase();
+      return {
+        live: rk === '1D' || rk === '1W' || rk === '1M' || rk === '1Y' || rk === '5Y' || rk === 'YTD',
+        minute: rk === '1D',
+        hour: rk !== '5Y',
+        day: rk !== '1D',
+      };
+    }
+
+    function resetChartZoomIfNeeded() {
+      if (chart && typeof chart.resetZoom === 'function') {
+        chart.resetZoom();
+      }
+    }
+    function resolveTrendDateBounds(rangeKey, precisionKey) {
+      const now = new Date();
+      const to = toYmd(now);
+      const fromDate = new Date(now);
+
+      const pk = (precisionKey || 'day').toLowerCase();
+      if (pk === 'live') {
+        // live precision: recent websocket-only rolling window (5 minutes)
+        const fromDateTime = new Date(now.getTime() - 5 * 60 * 1000);
+        return { from: toIsoUtc(fromDateTime), to: toIsoUtc(now) };
+      }
+      if (pk === 'minute') {
+        // minute precision: last 7 days
+        fromDate.setUTCDate(fromDate.getUTCDate() - 7);
+        return { from: toYmd(fromDate), to };
+      }
+
+      // Keep explicit from/to broad enough to include required trading bars.
+      switch ((rangeKey || '1M').toUpperCase()) {
+        case '1D':
+          fromDate.setUTCDate(fromDate.getUTCDate() - 10);
+          break;
+        case '1W':
+          fromDate.setUTCDate(fromDate.getUTCDate() - 45);
+          break;
+        case '1M':
+          fromDate.setUTCDate(fromDate.getUTCDate() - 120);
+          break;
+        case '1Y':
+          fromDate.setUTCDate(fromDate.getUTCDate() - 400);
+          break;
+        case '5Y':
+          fromDate.setUTCDate(fromDate.getUTCDate() - 2000);
+          break;
+        case 'YTD':
+          fromDate.setUTCMonth(0, 1);
+          break;
+        default:
+          fromDate.setUTCDate(fromDate.getUTCDate() - 120);
+      }
+
+      return { from: toYmd(fromDate), to };
+    }
+    function getLiveBufferCandles(symbol) {
+      const tradeRows = Array.isArray(liveTradeBufferBySymbol?.[symbol]) ? liveTradeBufferBySymbol[symbol] : [];
+      const secondRows = Array.isArray(liveSecondBufferBySymbol?.[symbol]) ? liveSecondBufferBySymbol[symbol] : [];
+
+      let points = [];
+      if (tradeRows.length) {
+        points = tradeRows.map(p => {
+          const ts = Number(p.ts);
+          const px = Number(p.price);
+          return {
+            t: p.t || (Number.isFinite(ts) ? new Date(ts * 1000).toISOString() : null),
+            ts,
+            o: px,
+            h: px,
+            l: px,
+            c: px,
+          };
+        });
+      } else {
+        points = secondRows.map(p => ({
+          t: p.t,
+          ts: Number(p.ts),
+          o: Number(p.o),
+          h: Number(p.h),
+          l: Number(p.l),
+          c: Number(p.c),
+        }));
+      }
+
+      points = points
+        .filter(p => Number.isFinite(p.ts) && Number.isFinite(p.o) && Number.isFinite(p.h) && Number.isFinite(p.l) && Number.isFinite(p.c))
+        .sort((a, b) => a.ts - b.ts);
+
+      // Safety cap for UI rendering.
+      if (points.length > 600) return points.slice(-600);
+      return points;
+    }
     function renderTable() {
       const rows = stocksMeta.map(s => {
         const q = currentQuotes[s.symbol] || {};
-        const price = q.price;
+        const price = getLastDealPrice(q);
         const selected = s.symbol === selectedSymbol ? ' selected' : '';
         const missing = price == null;
         return `
@@ -357,15 +553,238 @@
           const nextRange = btn.dataset.range;
           if (!nextRange || nextRange === selectedRange) return;
           selectedRange = nextRange;
+          resetChartZoomIfNeeded();
           renderRangeControls();
+          renderPrecisionControls();
           if (selectedSymbol) {
             const meta = stocksMeta.find(s => s.symbol === selectedSymbol) || { name: selectedSymbol, sector: '' };
-            chartSub.textContent = `${selectedRange} view · 1-day bars · sector: ${meta.sector || '—'}`;
+            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, `sector: ${meta.sector || '—'}`);
             await refreshTrend();
           }
         });
       });
     }
+
+    function renderPrecisionControls() {
+      const availability = getPrecisionAvailability(selectedRange);
+      if (!availability[selectedPrecision]) {
+        // Prefer day precision whenever available so preloaded historical daily
+        // data is used by default for non-intraday ranges.
+        if (availability.day) {
+          selectedPrecision = 'day';
+        } else if (availability.live) {
+          selectedPrecision = 'live';
+        } else if (availability.minute) {
+          selectedPrecision = 'minute';
+        } else if (availability.hour) {
+          selectedPrecision = 'hour';
+        }
+      }
+
+      precisionControls.innerHTML = PRECISION_OPTIONS.map(p => {
+        const disabled = !availability[p];
+        return `<button class="precision-btn${p === selectedPrecision ? ' active' : ''}${disabled ? ' disabled' : ''}" data-precision="${p}" ${disabled ? 'disabled' : ''}>${p.toUpperCase()}</button>`;
+      }).join('');
+
+      precisionControls.querySelectorAll('.precision-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const nextPrecision = btn.dataset.precision;
+          if (!nextPrecision || nextPrecision === selectedPrecision || btn.disabled) return;
+          selectedPrecision = nextPrecision;
+          resetChartZoomIfNeeded();
+          renderPrecisionControls();
+          if (selectedSymbol) {
+            const meta = stocksMeta.find(s => s.symbol === selectedSymbol) || { name: selectedSymbol, sector: '' };
+            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, `sector: ${meta.sector || '—'}`);
+            await refreshTrend();
+          }
+        });
+      });
+    }
+
+    function applyCandleDensity(pointCount) {
+      if (!chart || !pointCount) return;
+      const plotWidth = (chart.chartArea && Number.isFinite(chart.chartArea.right - chart.chartArea.left))
+        ? (chart.chartArea.right - chart.chartArea.left)
+        : (chart.width || chart.canvas?.clientWidth || 0);
+
+      const slotWidth = plotWidth > 0 ? (plotWidth / Math.max(pointCount, 1)) : 10;
+      const bodyThickness = Math.max(2, Math.floor(slotWidth * 0.92));
+      const wickThickness = 1; // keep wick visually thin
+      chart.data.datasets[0].barThickness = wickThickness;
+      chart.data.datasets[0].maxBarThickness = wickThickness;
+      chart.data.datasets[1].barThickness = bodyThickness;
+      chart.data.datasets[1].maxBarThickness = bodyThickness;
+    }
+    function renderNumericPointsToChart(numericPoints, effectivePrecision, pointCountForMeta, rangeKeyForSub) {
+      const labels = numericPoints.map(p => formatXAxisLabel(p, effectivePrecision));
+      const prices = numericPoints.map(p => Number(p.c));
+
+      if (!prices.length) {
+        chart.data.labels = [];
+        chart.data.datasets[0].data = [];
+        chart.data.datasets[1].data = [];
+        chart.update('active');
+        chartMeta.innerHTML = `
+          <div class="meta-item"><div class="lbl">Latest</div><div class="val">No numeric data</div></div>
+          <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
+          <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
+          <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
+          <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">—</div></div>
+        `;
+        return;
+      }
+
+      const minP = Math.min(...prices);
+      const maxP = Math.max(...prices);
+      const span = Math.max(maxP - minP, 0.5);
+      const pad = span * 0.20;
+      chart.options.scales.y.min = minP - pad;
+      chart.options.scales.y.max = maxP + pad;
+
+      chart.$dailyPoints = numericPoints;
+      const wickData = numericPoints.map(p => [p.l, p.h]);
+      const bodyData = numericPoints.map(p => [Math.min(p.o, p.c), Math.max(p.o, p.c)]);
+      const bodyColors = numericPoints.map(p => (p.c >= p.o ? '#16a34a' : '#dc2626'));
+
+      applyCandleDensity(numericPoints.length);
+
+      chart.data.labels = labels;
+      chart.data.datasets[0].data = wickData;
+      chart.data.datasets[0].backgroundColor = bodyColors;
+      chart.data.datasets[0].borderColor = bodyColors;
+      chart.data.datasets[1].data = bodyData;
+      chart.data.datasets[1].backgroundColor = bodyColors;
+      chart.data.datasets[1].borderColor = bodyColors;
+      chart.update('active');
+
+      lastTrendSnapshotBySymbol[selectedSymbol] = {
+        labels: [...labels],
+        wickData: [...wickData],
+        bodyData: [...bodyData],
+        bodyColors: [...bodyColors],
+        yMin: chart.options.scales.y.min,
+        yMax: chart.options.scales.y.max,
+        points: numericPoints.map(p => ({ ...p })),
+      };
+
+      const last = numericPoints[numericPoints.length - 1];
+      const first = numericPoints[0];
+      const sessionChg = (last && first) ? (last.c - first.c) : null;
+      const chgColor = sessionChg == null ? '' : (sessionChg >= 0 ? '#16a34a' : '#dc2626');
+      const firstDate = labels[0] || '—';
+      const lastDate = labels[labels.length - 1] || '—';
+      chartSub.textContent = buildChartSub(rangeKeyForSub || selectedRange, effectivePrecision, `${firstDate} → ${lastDate}`);
+      chartMeta.innerHTML = `
+        <div class="meta-item"><div class="lbl">Latest</div><div class="val">${fmtPrice(last ? last.c : null)}</div></div>
+        <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">${fmtPrice(minP)}</div></div>
+        <div class="meta-item"><div class="lbl">Trend High</div><div class="val">${fmtPrice(maxP)}</div></div>
+        <div class="meta-item"><div class="lbl">Points</div><div class="val">${pointCountForMeta ?? numericPoints.length}</div></div>
+        <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val" style="color:${chgColor}">${sessionChg == null ? '—' : (sessionChg >= 0 ? '+' : '') + sessionChg.toFixed(2)}</div></div>
+      `;
+    }
+
+    const openPriceLinePlugin = {
+      id: 'openPriceLine',
+      afterDatasetsDraw(chartInstance) {
+        const points = chartInstance.$dailyPoints || [];
+        if (!points.length) return;
+
+        const latest = points[points.length - 1];
+        if (!latest || !Number.isFinite(latest.o)) return;
+
+        const yScale = chartInstance.scales.y;
+        const y = yScale.getPixelForValue(latest.o);
+        const { left, right, top, bottom } = chartInstance.chartArea;
+        if (!Number.isFinite(y) || y < top || y > bottom) return;
+
+        const ctx = chartInstance.ctx;
+        ctx.save();
+        ctx.strokeStyle = '#9ca3af';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(left, y);
+        ctx.lineTo(right, y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    const hoverCrosshairPlugin = {
+      id: 'hoverCrosshair',
+      afterDatasetsDraw(chartInstance) {
+        const x = chartInstance.$hoverX;
+        const y = chartInstance.$hoverY;
+        if (!Number.isFinite(x) && !Number.isFinite(y)) return;
+        const { left, right, top, bottom } = chartInstance.chartArea;
+        const hasX = Number.isFinite(x) && x >= left && x <= right;
+        const hasY = Number.isFinite(y) && y >= top && y <= bottom;
+        if (!hasX && !hasY) return;
+
+        const idx = chartInstance.$hoverIndex;
+        const labels = chartInstance.data?.labels || [];
+        const hoverLabel = Number.isInteger(idx) ? labels[idx] : null;
+
+        const ctx = chartInstance.ctx;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(228,233,242,0.5)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+
+        if (hasY) {
+          ctx.beginPath();
+          ctx.moveTo(left, y);
+          ctx.lineTo(right, y);
+          ctx.stroke();
+        }
+
+        if (hasX) {
+          ctx.beginPath();
+          ctx.moveTo(x, top);
+          ctx.lineTo(x, bottom);
+          ctx.stroke();
+        }
+
+        ctx.setLineDash([]);
+
+        if (hasY) {
+          const yScale = chartInstance.scales.y;
+          const value = yScale.getValueForPixel(y);
+          if (Number.isFinite(value)) {
+            const priceText = fmtPrice(value);
+            ctx.font = '11px Inter, sans-serif';
+            ctx.textBaseline = 'middle';
+            const padX = 6;
+            const h = 18;
+            const w = ctx.measureText(priceText).width + padX * 2;
+            const boxX = Math.max(2, chartInstance.width - w - 2);
+            const boxY = Math.min(bottom - h, Math.max(top, y - h / 2));
+            ctx.fillStyle = '#2b3554';
+            ctx.fillRect(boxX, boxY, w, h);
+            ctx.fillStyle = '#e4e9f2';
+            ctx.fillText(priceText, boxX + padX, boxY + h / 2);
+          }
+        }
+
+        if (hasX && hoverLabel) {
+          ctx.font = '11px Inter, sans-serif';
+          ctx.textBaseline = 'middle';
+          const text = String(hoverLabel);
+          const padX = 7;
+          const h = 18;
+          const w = ctx.measureText(text).width + padX * 2;
+          const boxX = Math.max(left, Math.min(right - w, x - w / 2));
+          const boxY = bottom - h - 2;
+
+          ctx.fillStyle = '#2b3554';
+          ctx.fillRect(boxX, boxY, w, h);
+          ctx.fillStyle = '#e4e9f2';
+          ctx.fillText(text, boxX + padX, boxY + h / 2);
+        }
+        ctx.restore();
+      }
+    };
 
     // ── Chart initialization ─────────────────────────────
     function initChart() {
@@ -378,27 +797,28 @@
           datasets: [{
             label: 'Wick',
             data: [],
-            borderColor: '#2563eb',
-            backgroundColor: '#2563eb',
+            borderColor: '#16a34a',
+            backgroundColor: '#16a34a',
             borderWidth: 0,
             borderRadius: 0,
             borderSkipped: false,
             grouped: false,
-            barThickness: 2,
-            maxBarThickness: 2,
+            barThickness: 1,
+            maxBarThickness: 1,
             barPercentage: 1.0,
             categoryPercentage: 1.0,
           }, {
             label: 'Body',
             data: [],
-            borderColor: '#2563eb',
-            backgroundColor: '#2563eb',
-            borderWidth: 1,
+            borderColor: '#16a34a',
+            backgroundColor: '#16a34a',
+            borderWidth: 0,
             borderRadius: 0,
             borderSkipped: false,
             grouped: false,
-            barThickness: 5,
-            maxBarThickness: 6,
+            barThickness: 8,
+            maxBarThickness: 8,
+            minBarLength: 2,
             barPercentage: 1.0,
             categoryPercentage: 1.0,
           }]
@@ -407,10 +827,28 @@
           responsive: true,
           maintainAspectRatio: false,
           animation: false,
+          onHover: (event, active, chartInstance) => {
+            chartInstance.$hoverX = Number.isFinite(event?.x) ? event.x : undefined;
+            chartInstance.$hoverY = event?.y;
+            chartInstance.$hoverIndex = active && active.length ? active[0].index : undefined;
+            chartInstance.draw();
+          },
           interaction: { intersect: false, mode: 'index' },
           plugins: {
             legend: { display: false },
+            zoom: {
+              pan: {
+                enabled: true,
+                mode: 'x'
+              },
+              zoom: {
+                wheel: { enabled: true },
+                pinch: { enabled: true },
+                mode: 'x'
+              }
+            },
             tooltip: {
+              enabled: false,
               backgroundColor: '#171d2e',
               borderColor: '#2b3554',
               borderWidth: 1,
@@ -428,17 +866,37 @@
           },
           scales: {
             x: {
-              grid: { display: false },
+              grid: { display: true, color: 'rgba(122,132,153,0.18)', drawBorder: false },
               ticks: { color: '#7a8499', maxRotation: 0, autoSkipPadding: 26, font: { size: 10 }, maxTicksLimit: 6 }
             },
             y: {
-              display: false,
-              grid: { display: false },
-              ticks: { display: false }
+              display: true,
+              position: 'right',
+              grid: { display: true, color: 'rgba(122,132,153,0.18)', drawBorder: false },
+              ticks: {
+                color: '#7a8499',
+                maxTicksLimit: 6,
+                callback: (v) => Number(v).toFixed(2)
+              }
             }
           }
-        }
+        },
+        plugins: [openPriceLinePlugin, hoverCrosshairPlugin]
       });
+
+      chart.canvas.addEventListener('mouseleave', () => {
+        if (!chart) return;
+        chart.$hoverX = undefined;
+        chart.$hoverY = undefined;
+        chart.$hoverIndex = undefined;
+        chart.draw();
+      });
+
+      if (resetZoomBtn) {
+        resetZoomBtn.onclick = () => {
+          if (chart && typeof chart.resetZoom === 'function') chart.resetZoom();
+        };
+      }
     }
 
     // Pre-initialize chart on page load (panel is always visible)
@@ -447,10 +905,11 @@
     async function selectSymbol(symbol) {
       selectedSymbol = symbol;
       renderTable();
+      resetChartZoomIfNeeded();
 
       const meta = stocksMeta.find(s => s.symbol === symbol) || { name: symbol, sector: '' };
       chartTitle.textContent = `${symbol} — ${meta.name}`;
-      chartSub.textContent = `${selectedRange} view · 1-day bars · sector: ${meta.sector || '—'}`;
+      chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, `sector: ${meta.sector || '—'}`);
 
       // Ensure chart exists
       if (!chart) initChart();
@@ -461,16 +920,65 @@
     async function refreshTrend() {
       if (!selectedSymbol || !chart) return;
       try {
-        const reqUrl = `/api/trend/${selectedSymbol}?range=${encodeURIComponent(selectedRange)}&_ts=${Date.now()}`;
+        if (selectedPrecision === 'live') {
+          const livePoints = getLiveBufferCandles(selectedSymbol);
+          if (!livePoints.length) {
+            chartSub.textContent = buildChartSub(selectedRange, 'live', 'waiting for live buffer data');
+            chartMeta.innerHTML = `
+              <div class="meta-item"><div class="lbl">Latest</div><div class="val">—</div></div>
+              <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
+              <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
+              <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
+              <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">—</div></div>
+            `;
+            return;
+          }
+
+          renderNumericPointsToChart(livePoints, 'live', livePoints.length, selectedRange);
+          return;
+        }
+
+        const bounds = resolveTrendDateBounds(selectedRange, selectedPrecision);
+        const apiPrecision = selectedPrecision === 'live' ? 'second' : selectedPrecision;
+        const reqUrl = `/api/trend/${selectedSymbol}?range=${encodeURIComponent(selectedRange)}&precision=${encodeURIComponent(apiPrecision)}&from=${encodeURIComponent(bounds.from)}&to=${encodeURIComponent(bounds.to)}&_ts=${Date.now()}`;
         const res = await fetch(reqUrl, { cache: 'no-store' });
         const data = await res.json();
         const points = data.points || [];
         const historicalLoading = !!data.historical_loading;
         const historicalError = data.historical_error || null;
+        const trendWarning = data.warning || null;
+
+        if (trendWarning) {
+          console.warn('Trend warning:', trendWarning);
+        }
 
         if (!points.length) {
+          const cached = lastTrendSnapshotBySymbol[selectedSymbol];
+          if (cached && Array.isArray(cached.points) && cached.points.length) {
+            // Keep previous chart data to avoid flicker/blanking on transient live pull issues.
+            chart.data.labels = cached.labels;
+            chart.data.datasets[0].data = cached.wickData;
+            chart.data.datasets[0].backgroundColor = cached.bodyColors;
+            chart.data.datasets[0].borderColor = cached.bodyColors;
+            chart.data.datasets[1].data = cached.bodyData;
+            chart.data.datasets[1].backgroundColor = cached.bodyColors;
+            chart.data.datasets[1].borderColor = cached.bodyColors;
+            chart.options.scales.y.min = cached.yMin;
+            chart.options.scales.y.max = cached.yMax;
+            chart.$dailyPoints = cached.points;
+            chart.update('none');
+
+            chartSub.textContent = buildChartSub(
+              selectedRange,
+              selectedPrecision,
+              trendWarning || 'using last known chart data'
+            );
+            return;
+          }
+
           chart.data.labels = [];
           chart.data.datasets[0].data = [];
+          chart.data.datasets[1].data = [];
           chart.options.scales.y.min = undefined;
           chart.options.scales.y.max = undefined;
           chart.update('active');
@@ -480,11 +988,11 @@
           if (historicalError) {
             latestText = 'History error';
             deltaText = 'Check backend logs';
-            chartSub.textContent = `${selectedRange} view · failed to load 1-day history`;
+            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, 'failed to load history');
           } else if (historicalLoading) {
             latestText = 'Loading…';
             deltaText = 'Please wait';
-            chartSub.textContent = `${selectedRange} view · loading 1-day history from server…`;
+            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, 'loading history from server…');
           }
 
           chartMeta.innerHTML = `
@@ -494,12 +1002,16 @@
             <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
             <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">${deltaText}</div></div>
           `;
+          if (trendWarning) {
+            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, trendWarning);
+          }
           return;
         }
 
         const numericPoints = points
           .map(p => ({
             t: p.t,
+            ts: Number(p.ts),
             o: Number(p.o),
             h: Number(p.h),
             l: Number(p.l),
@@ -507,65 +1019,8 @@
           }))
           .filter(p => Number.isFinite(p.o) && Number.isFinite(p.h) && Number.isFinite(p.l) && Number.isFinite(p.c));
 
-        const labels = numericPoints.map(p => {
-          const d = new Date(p.t);
-          return d.toLocaleDateString([], { year: '2-digit', month: 'short', day: '2-digit' });
-        });
-        const prices = numericPoints.map(p => Number(p.c));
-
-        if (!prices.length) {
-          chart.data.labels = [];
-          chart.data.datasets[0].data = [];
-          chart.update('active');
-          chartMeta.innerHTML = `
-            <div class="meta-item"><div class="lbl">Latest</div><div class="val">No numeric data</div></div>
-            <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
-            <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
-            <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
-            <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">—</div></div>
-          `;
-          return;
-        }
-
-        const minP = prices.length ? Math.min(...prices) : null;
-        const maxP = prices.length ? Math.max(...prices) : null;
-
-        if (minP != null && maxP != null) {
-          const span = Math.max(maxP - minP, 0.5);
-          const pad = span * 0.20;
-          chart.options.scales.y.min = minP - pad;
-          chart.options.scales.y.max = maxP + pad;
-        }
-
-        chart.$dailyPoints = numericPoints;
-        const wickData = numericPoints.map(p => [p.l, p.h]);
-        const bodyData = numericPoints.map(p => [Math.min(p.o, p.c), Math.max(p.o, p.c)]);
-        const bodyColors = numericPoints.map(p => (p.c >= p.o ? '#2563eb' : '#dc2626'));
-
-        chart.data.labels = labels;
-        chart.data.datasets[0].data = wickData;
-        chart.data.datasets[0].backgroundColor = bodyColors;
-        chart.data.datasets[0].borderColor = bodyColors;
-        chart.data.datasets[1].data = bodyData;
-        chart.data.datasets[1].backgroundColor = bodyColors;
-        chart.data.datasets[1].borderColor = bodyColors;
-        chart.update('active');
-
-        // Meta info
-        const last = numericPoints[numericPoints.length - 1];
-        const first = numericPoints[0];
-        const sessionChg = (last && first) ? (last.c - first.c) : null;
-        const chgColor = sessionChg == null ? '' : (sessionChg >= 0 ? '#2563eb' : '#dc2626');
-        const firstDate = labels[0] || '—';
-        const lastDate = labels[labels.length - 1] || '—';
-        chartSub.textContent = `${data.range || selectedRange} view · 1-day bars · ${firstDate} → ${lastDate}`;
-        chartMeta.innerHTML = `
-          <div class="meta-item"><div class="lbl">Latest</div><div class="val">${fmtPrice(last ? last.c : null)}</div></div>
-          <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">${fmtPrice(minP)}</div></div>
-          <div class="meta-item"><div class="lbl">Trend High</div><div class="val">${fmtPrice(maxP)}</div></div>
-          <div class="meta-item"><div class="lbl">Points</div><div class="val">${points.length}</div></div>
-          <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val" style="color:${chgColor}">${sessionChg == null ? '—' : (sessionChg >= 0 ? '+' : '') + sessionChg.toFixed(2)}</div></div>
-        `;
+        const effectivePrecision = uiPrecisionFromApi(selectedPrecision, data.precision);
+        renderNumericPointsToChart(numericPoints, effectivePrecision, points.length, data.range || selectedRange);
       } catch (e) {
         console.error('Trend fetch error', e);
       }
@@ -576,7 +1031,23 @@
         const res = await fetch('/api/data');
         const data = await res.json();
         if (data.stocks) stocksMeta = data.stocks;
-        currentQuotes = data.quotes || {};
+
+        const incomingQuotes = data.quotes || {};
+        liveTradeBufferBySymbol = data.live_trade_buffer || liveTradeBufferBySymbol;
+        liveSecondBufferBySymbol = data.live_second_buffer || liveSecondBufferBySymbol;
+        const incomingCount = Object.keys(incomingQuotes).length;
+        const haveCachedQuotes = Object.keys(lastGoodQuotes).length > 0;
+
+        if (incomingCount > 0) {
+          currentQuotes = incomingQuotes;
+          lastGoodQuotes = incomingQuotes;
+        } else if (haveCachedQuotes) {
+          // Guard against transient empty payloads (e.g. request hit a worker
+          // with cold in-memory cache). Keep last known non-empty prices.
+          currentQuotes = lastGoodQuotes;
+        } else {
+          currentQuotes = incomingQuotes;
+        }
 
         const mode = data.mode || 'live';
         modeBadge.className = 'mode-badge ' + mode;
@@ -586,6 +1057,12 @@
           statusDot.className = 'status-dot error';
           statusText.textContent = 'Error';
           errorBanner.textContent = 'Error: ' + data.error;
+          errorBanner.classList.add('show');
+        } else if (data.error && Object.keys(currentQuotes).length > 0) {
+          // Degraded mode: keep showing stale-but-valid table data.
+          statusDot.className = 'status-dot live';
+          statusText.textContent = 'Live data (degraded)';
+          errorBanner.textContent = 'Live update warning: ' + data.error + ' (showing last known prices)';
           errorBanner.classList.add('show');
         } else {
           errorBanner.classList.remove('show');
@@ -618,6 +1095,7 @@
     }
 
     renderRangeControls();
+    renderPrecisionControls();
     fetchData();
     setInterval(fetchData, 5000);
   </script>

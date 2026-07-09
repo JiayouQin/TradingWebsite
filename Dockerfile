@@ -12,5 +12,6 @@ COPY . .
 # Expose Flask port
 EXPOSE 5000
 
-# Run with gunicorn (production WSGI server)
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "--threads", "4", "app:app"]
+# Run with a single worker because this app currently relies on in-memory
+# live caches (_cache/_trend), which are not shared across worker processes.
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "app:app"]

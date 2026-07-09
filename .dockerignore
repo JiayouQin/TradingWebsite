@@ -1,0 +1,9 @@
+# Keep the image lean
+.git
+.gitignore
+.env
+*.md
+__pycache__
+*.pyc
+.venv
+venv

@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>US Stock Tracker — Live 30s Trends</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root {
+      --bg: #0a0e17;
+      --card-bg: #131826;
+      --card-bg-2: #171d2e;
+      --card-border: #232b40;
+      --text: #e4e9f2;
+      --text-dim: #7a8499;
+      --text-dimmer: #565f73;
+      --blue: #2563eb;
+      --blue-bg: rgba(37,99,235,0.14);
+      --red: #dc2626;
+      --red-bg: rgba(220,38,38,0.14);
+      --accent: #2563eb;
+      --warn: #f0a020;
+      --radius: 12px;
+    }
+    body {
+      font-family: 'Inter', -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      overflow: hidden;
+    }
+    .container {
+      max-width: 1280px;
+      height: 100%;
+      margin: 0 auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: hidden;
+    }
+
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 0; flex-wrap: wrap; gap: 12px;
+    }
+    .header-left { display: flex; align-items: center; gap: 14px; }
+    .logo {
+      width: 46px; height: 46px;
+      background: var(--accent);
+      border-radius: 11px; display: flex; align-items: center; justify-content: center;
+      font-size: 14px; font-weight: 700; letter-spacing: 0.4px;
+    }
+    .header-left h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }
+    .header-left p { font-size: 12.5px; color: var(--text-dim); margin-top: 2px; }
+    .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    .status-badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 8px 14px; background: var(--card-bg);
+      border: 1px solid var(--card-border); border-radius: 100px;
+      font-size: 13px; font-weight: 500;
+    }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
+    .status-dot.live { background: var(--blue); }
+    .status-dot.error { background: var(--red); }
+
+    .mode-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 6px; font-size: 11px;
+      font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+    }
+    .mode-badge.live { background: var(--blue-bg); color: var(--blue); }
+
+    .stats-row {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin-bottom: 0;
+    }
+    .stat-card {
+      background: var(--card-bg); border: 1px solid var(--card-border);
+      border-radius: var(--radius); padding: 16px 18px;
+    }
+    .stat-card .label { font-size: 11.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.6px; }
+    .stat-card .value { font-size: 24px; font-weight: 700; margin-top: 4px; font-family: 'JetBrains Mono', monospace; }
+    .stat-card .value.green { color: var(--blue); }
+    .stat-card .value.red { color: var(--red); }
+
+    .error-banner {
+      background: var(--red-bg); border: 1px solid var(--red);
+      border-radius: var(--radius); padding: 12px 16px; margin-bottom: 18px;
+      font-size: 13px; display: none;
+    }
+    .error-banner.show { display: block; }
+
+    .table-card {
+      background: var(--card-bg); border: 1px solid var(--card-border);
+      border-radius: var(--radius); overflow: hidden;
+    }
+    .main-layout {
+      display: grid;
+      grid-template-columns: 380px minmax(0, 1fr);
+      gap: 14px;
+      align-items: stretch;
+      margin-top: 0;
+      flex: 1;
+      min-height: 0;
+    }
+    .sidebar-panel {
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
+      display: flex;
+    }
+    .chart-area {
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
+      display: flex;
+    }
+    .sidebar-panel .table-card {
+      height: 100%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+    }
+    .table-header {
+      padding: 18px 22px; border-bottom: 1px solid var(--card-border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .table-header h2 { font-size: 16px; font-weight: 600; }
+    .table-header .hint { font-size: 12px; color: var(--text-dim); }
+    .table-wrap { overflow-x: auto; }
+    .sidebar-panel .table-wrap {
+      flex: 1;
+      min-height: 0;
+      height: 100%;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    thead th {
+      text-align: left; padding: 12px 22px; font-size: 11.5px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-dim);
+      border-bottom: 1px solid var(--card-border); white-space: nowrap;
+    }
+    thead th.right { text-align: right; }
+    tbody tr {
+      border-bottom: 1px solid var(--card-border); cursor: pointer;
+      transition: background 0.15s;
+    }
+    tbody tr:last-child { border-bottom: none; }
+    tbody tr:hover { background: var(--card-bg-2); }
+    tbody tr.selected { background: rgba(37,99,235,0.14); }
+    tbody td { padding: 14px 22px; font-size: 14px; white-space: nowrap; }
+    tbody td.right { text-align: right; }
+    tbody td.mono { font-family: 'JetBrains Mono', monospace; }
+    .symbol-cell { display: block; }
+    .symbol-info .sym { font-weight: 700; font-size: 14.5px; }
+    .symbol-info .nm { font-size: 12px; color: var(--text-dim); margin-top: 1px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .placeholder-row td { color: var(--text-dimmer); font-style: italic; }
+
+    /* Chart panel — always visible to avoid canvas sizing issues */
+    .chart-panel {
+      background: var(--card-bg); border: 1px solid var(--card-border);
+      border-radius: var(--radius); margin-top: 0; overflow: hidden;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    .chart-header {
+      padding: 18px 22px; border-bottom: 1px solid var(--card-border);
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    }
+    .chart-title { display: flex; align-items: center; gap: 8px; }
+    .chart-title h2 { font-size: 17px; font-weight: 700; }
+    .chart-title .sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
+    .chart-meta { display: flex; gap: 22px; flex-wrap: wrap; }
+    .meta-item .lbl { font-size: 10.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+    .meta-item .val { font-size: 15px; font-weight: 600; font-family: 'JetBrains Mono', monospace; margin-top: 2px; }
+    .range-controls {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: var(--card-bg-2);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 5px;
+    }
+    .range-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-dim);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .range-btn:hover { color: var(--text); }
+    .range-btn.active {
+      background: rgba(37,99,235,0.20);
+      border-color: rgba(37,99,235,0.45);
+      color: #bfdbfe;
+    }
+    .chart-body { padding: 14px 18px 18px; height: 100%; min-height: 0; position: relative; flex: 1; }
+    @media (max-width: 720px) {
+      .container { padding: 16px; }
+      thead th, tbody td { padding: 12px 14px; }
+      .symbol-info .nm { max-width: 140px; }
+      .chart-body { min-height: 280px; }
+      .main-layout { grid-template-columns: 1fr; }
+      body { overflow: auto; height: auto; }
+      .container { height: auto; overflow: visible; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="header-left">
+        <div class="logo">STK</div>
+        <div>
+          <h1>US Stock Tracker</h1>
+          <p>20 major US stocks · Live 30-second price trends</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <span class="mode-badge live" id="modeBadge">LIVE</span>
+        <span class="status-badge">
+          <span class="status-dot live" id="statusDot"></span>
+          <span id="statusText">Starting…</span>
+        </span>
+      </div>
+    </header>
+
+    <div class="stats-row" id="statsRow">
+      <div class="stat-card"><div class="label">Tracked Stocks</div><div class="value" id="statCount">20</div></div>
+      <div class="stat-card"><div class="label">Last Updated</div><div class="value" id="statUpdated" style="font-size:15px">—</div></div>
+    </div>
+
+    <div class="error-banner" id="errorBanner"></div>
+
+    <div class="main-layout">
+      <aside class="sidebar-panel">
+        <div class="table-card">
+          <div class="table-header">
+            <h2>Companies</h2>
+            <span class="hint">Select one on the left →</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Company</th>
+                  <th class="right">Price</th>
+                </tr>
+              </thead>
+              <tbody id="stockBody">
+                <tr class="placeholder-row"><td colspan="2">Loading market data…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </aside>
+
+      <section class="chart-area">
+        <div class="chart-panel" id="chartPanel">
+          <div class="chart-header">
+            <div class="chart-title">
+              <div>
+                <h2 id="chartTitle">Select a stock</h2>
+                <div class="sub" id="chartSub">1-day bars · choose a stock and range</div>
+              </div>
+            </div>
+            <div class="range-controls" id="rangeControls"></div>
+            <div class="chart-meta" id="chartMeta"></div>
+          </div>
+          <div class="chart-body">
+            <canvas id="trendChart"></canvas>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const stockBody    = document.getElementById('stockBody');
+    const statusDot    = document.getElementById('statusDot');
+    const statusText   = document.getElementById('statusText');
+    const errorBanner  = document.getElementById('errorBanner');
+    const modeBadge    = document.getElementById('modeBadge');
+    const statCount    = document.getElementById('statCount');
+    const statUpdated  = document.getElementById('statUpdated');
+    const chartPanel   = document.getElementById('chartPanel');
+    const chartTitle   = document.getElementById('chartTitle');
+    const chartSub     = document.getElementById('chartSub');
+    const chartMeta    = document.getElementById('chartMeta');
+    const rangeControls = document.getElementById('rangeControls');
+
+    let stocksMeta = [];
+    let currentQuotes = {};
+    let selectedSymbol = null;
+    let selectedRange = '1M';
+    let chart = null;
+
+    const RANGE_OPTIONS = ['1D', '1W', '1M', '1Y', '5Y', 'YTD'];
+
+    function fmtPrice(p) {
+      if (p == null || isNaN(p)) return '--';
+      return '$' + Number(p).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+    function fmtTime(iso) {
+      if (!iso) return '—';
+      try { return new Date(iso).toLocaleTimeString(); } catch { return '—'; }
+    }
+    function renderTable() {
+      const rows = stocksMeta.map(s => {
+        const q = currentQuotes[s.symbol] || {};
+        const price = q.price;
+        const selected = s.symbol === selectedSymbol ? ' selected' : '';
+        const missing = price == null;
+        return `
+          <tr data-symbol="${s.symbol}" class="${selected}${missing ? ' placeholder-row' : ''}">
+            <td>
+              <div class="symbol-cell">
+                <div class="symbol-info">
+                  <div class="sym">${s.symbol}</div>
+                  <div class="nm">${s.name}</div>
+                </div>
+              </div>
+            </td>
+            <td class="right mono">${fmtPrice(price)}</td>
+          </tr>`;
+      }).join('');
+      stockBody.innerHTML = rows;
+
+      stockBody.querySelectorAll('tr[data-symbol]').forEach(tr => {
+        tr.addEventListener('click', () => selectSymbol(tr.dataset.symbol));
+      });
+    }
+
+    function updateStats() {
+      statCount.textContent = stocksMeta.length || 20;
+    }
+
+    function renderRangeControls() {
+      rangeControls.innerHTML = RANGE_OPTIONS.map(r =>
+        `<button class="range-btn${r === selectedRange ? ' active' : ''}" data-range="${r}">${r}</button>`
+      ).join('');
+
+      rangeControls.querySelectorAll('.range-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const nextRange = btn.dataset.range;
+          if (!nextRange || nextRange === selectedRange) return;
+          selectedRange = nextRange;
+          renderRangeControls();
+          if (selectedSymbol) {
+            const meta = stocksMeta.find(s => s.symbol === selectedSymbol) || { name: selectedSymbol, sector: '' };
+            chartSub.textContent = `${selectedRange} view · 1-day bars · sector: ${meta.sector || '—'}`;
+            await refreshTrend();
+          }
+        });
+      });
+    }
+
+    // ── Chart initialization ─────────────────────────────
+    function initChart() {
+      if (chart || typeof Chart === 'undefined') return;
+      const ctx = document.getElementById('trendChart').getContext('2d');
+      chart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: [],
+          datasets: [{
+            label: 'Wick',
+            data: [],
+            borderColor: '#2563eb',
+            backgroundColor: '#2563eb',
+            borderWidth: 0,
+            borderRadius: 0,
+            borderSkipped: false,
+            grouped: false,
+            barThickness: 2,
+            maxBarThickness: 2,
+            barPercentage: 1.0,
+            categoryPercentage: 1.0,
+          }, {
+            label: 'Body',
+            data: [],
+            borderColor: '#2563eb',
+            backgroundColor: '#2563eb',
+            borderWidth: 1,
+            borderRadius: 0,
+            borderSkipped: false,
+            grouped: false,
+            barThickness: 5,
+            maxBarThickness: 6,
+            barPercentage: 1.0,
+            categoryPercentage: 1.0,
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { intersect: false, mode: 'index' },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: '#171d2e',
+              borderColor: '#2b3554',
+              borderWidth: 1,
+              titleColor: '#e4e9f2',
+              bodyColor: '#e4e9f2',
+              padding: 12,
+              callbacks: {
+                label: (ctx) => {
+                  const i = ctx.dataIndex;
+                  const d = (ctx.chart.$dailyPoints || [])[i] || {};
+                  return `Open ${fmtPrice(d.o)} | Close ${fmtPrice(d.c)} | Low ${fmtPrice(d.l)} | High ${fmtPrice(d.h)}`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { color: '#7a8499', maxRotation: 0, autoSkipPadding: 26, font: { size: 10 }, maxTicksLimit: 6 }
+            },
+            y: {
+              display: false,
+              grid: { display: false },
+              ticks: { display: false }
+            }
+          }
+        }
+      });
+    }
+
+    // Pre-initialize chart on page load (panel is always visible)
+    initChart();
+
+    async function selectSymbol(symbol) {
+      selectedSymbol = symbol;
+      renderTable();
+
+      const meta = stocksMeta.find(s => s.symbol === symbol) || { name: symbol, sector: '' };
+      chartTitle.textContent = `${symbol} — ${meta.name}`;
+      chartSub.textContent = `${selectedRange} view · 1-day bars · sector: ${meta.sector || '—'}`;
+
+      // Ensure chart exists
+      if (!chart) initChart();
+
+      await refreshTrend();
+    }
+
+    async function refreshTrend() {
+      if (!selectedSymbol || !chart) return;
+      try {
+        const reqUrl = `/api/trend/${selectedSymbol}?range=${encodeURIComponent(selectedRange)}&_ts=${Date.now()}`;
+        const res = await fetch(reqUrl, { cache: 'no-store' });
+        const data = await res.json();
+        const points = data.points || [];
+        const historicalLoading = !!data.historical_loading;
+        const historicalError = data.historical_error || null;
+
+        if (!points.length) {
+          chart.data.labels = [];
+          chart.data.datasets[0].data = [];
+          chart.options.scales.y.min = undefined;
+          chart.options.scales.y.max = undefined;
+          chart.update('active');
+
+          let latestText = '—';
+          let deltaText = '—';
+          if (historicalError) {
+            latestText = 'History error';
+            deltaText = 'Check backend logs';
+            chartSub.textContent = `${selectedRange} view · failed to load 1-day history`;
+          } else if (historicalLoading) {
+            latestText = 'Loading…';
+            deltaText = 'Please wait';
+            chartSub.textContent = `${selectedRange} view · loading 1-day history from server…`;
+          }
+
+          chartMeta.innerHTML = `
+            <div class="meta-item"><div class="lbl">Latest</div><div class="val">${latestText}</div></div>
+            <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
+            <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
+            <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
+            <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">${deltaText}</div></div>
+          `;
+          return;
+        }
+
+        const numericPoints = points
+          .map(p => ({
+            t: p.t,
+            o: Number(p.o),
+            h: Number(p.h),
+            l: Number(p.l),
+            c: Number(p.c),
+          }))
+          .filter(p => Number.isFinite(p.o) && Number.isFinite(p.h) && Number.isFinite(p.l) && Number.isFinite(p.c));
+
+        const labels = numericPoints.map(p => {
+          const d = new Date(p.t);
+          return d.toLocaleDateString([], { year: '2-digit', month: 'short', day: '2-digit' });
+        });
+        const prices = numericPoints.map(p => Number(p.c));
+
+        if (!prices.length) {
+          chart.data.labels = [];
+          chart.data.datasets[0].data = [];
+          chart.update('active');
+          chartMeta.innerHTML = `
+            <div class="meta-item"><div class="lbl">Latest</div><div class="val">No numeric data</div></div>
+            <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
+            <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
+            <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
+            <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">—</div></div>
+          `;
+          return;
+        }
+
+        const minP = prices.length ? Math.min(...prices) : null;
+        const maxP = prices.length ? Math.max(...prices) : null;
+
+        if (minP != null && maxP != null) {
+          const span = Math.max(maxP - minP, 0.5);
+          const pad = span * 0.20;
+          chart.options.scales.y.min = minP - pad;
+          chart.options.scales.y.max = maxP + pad;
+        }
+
+        chart.$dailyPoints = numericPoints;
+        const wickData = numericPoints.map(p => [p.l, p.h]);
+        const bodyData = numericPoints.map(p => [Math.min(p.o, p.c), Math.max(p.o, p.c)]);
+        const bodyColors = numericPoints.map(p => (p.c >= p.o ? '#2563eb' : '#dc2626'));
+
+        chart.data.labels = labels;
+        chart.data.datasets[0].data = wickData;
+        chart.data.datasets[0].backgroundColor = bodyColors;
+        chart.data.datasets[0].borderColor = bodyColors;
+        chart.data.datasets[1].data = bodyData;
+        chart.data.datasets[1].backgroundColor = bodyColors;
+        chart.data.datasets[1].borderColor = bodyColors;
+        chart.update('active');
+
+        // Meta info
+        const last = numericPoints[numericPoints.length - 1];
+        const first = numericPoints[0];
+        const sessionChg = (last && first) ? (last.c - first.c) : null;
+        const chgColor = sessionChg == null ? '' : (sessionChg >= 0 ? '#2563eb' : '#dc2626');
+        const firstDate = labels[0] || '—';
+        const lastDate = labels[labels.length - 1] || '—';
+        chartSub.textContent = `${data.range || selectedRange} view · 1-day bars · ${firstDate} → ${lastDate}`;
+        chartMeta.innerHTML = `
+          <div class="meta-item"><div class="lbl">Latest</div><div class="val">${fmtPrice(last ? last.c : null)}</div></div>
+          <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">${fmtPrice(minP)}</div></div>
+          <div class="meta-item"><div class="lbl">Trend High</div><div class="val">${fmtPrice(maxP)}</div></div>
+          <div class="meta-item"><div class="lbl">Points</div><div class="val">${points.length}</div></div>
+          <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val" style="color:${chgColor}">${sessionChg == null ? '—' : (sessionChg >= 0 ? '+' : '') + sessionChg.toFixed(2)}</div></div>
+        `;
+      } catch (e) {
+        console.error('Trend fetch error', e);
+      }
+    }
+
+    async function fetchData() {
+      try {
+        const res = await fetch('/api/data');
+        const data = await res.json();
+        if (data.stocks) stocksMeta = data.stocks;
+        currentQuotes = data.quotes || {};
+
+        const mode = data.mode || 'live';
+        modeBadge.className = 'mode-badge ' + mode;
+        modeBadge.textContent = mode.toUpperCase();
+
+        if (data.error && Object.keys(currentQuotes).length === 0) {
+          statusDot.className = 'status-dot error';
+          statusText.textContent = 'Error';
+          errorBanner.textContent = 'Error: ' + data.error;
+          errorBanner.classList.add('show');
+        } else {
+          errorBanner.classList.remove('show');
+          statusDot.className = 'status-dot ' + mode;
+          statusText.textContent = 'Live data';
+        }
+
+        if (data.last_updated) {
+          statUpdated.textContent = fmtTime(data.last_updated);
+        }
+
+        renderTable();
+        updateStats();
+
+        if (!selectedSymbol && stocksMeta.length) {
+          await selectSymbol(stocksMeta[0].symbol);
+          return;
+        }
+
+        // If a symbol is selected, keep trying so the chart appears
+        // immediately once startup historical bootstrap completes.
+        if (selectedSymbol) {
+          await refreshTrend();
+        }
+      } catch (e) {
+        console.error('Fetch error:', e);
+        statusDot.className = 'status-dot error';
+        statusText.textContent = 'Connection error';
+      }
+    }
+
+    renderRangeControls();
+    fetchData();
+    setInterval(fetchData, 5000);
+  </script>
+</body>
+</html>

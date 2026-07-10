@@ -1,130 +1,168 @@
-"""Simulated trading engine — matches orders against incoming price ticks.
+"""Simulated trading engine — generates realistic market activity from live
+price ticks and matches user orders against it.
 
-Market orders execute at the tick price immediately (with partial fills if
-insufficient counter-orders exist in the market depth). Limit orders execute
-when the tick price crosses the limit. All fills are processed after each
-tick completes.
+Each tick (quote refresh) produces a set of market prints that represent real
+trading activity at varied price levels. These prints drive two things:
+
+  1. The "Live Trades" feed — a time & sales tape of current market activity.
+  2. Order matching — open orders are filled against the print liquidity,
+     walking through multiple price levels (not just a single lowest price).
+
+Market orders fill immediately at the best available prices in the print tape.
+Limit orders fill when print prices cross the limit. Partial fills occur
+naturally when per-tick volume is insufficient to fill the full quantity.
 """
 import threading
+import random
 from datetime import datetime, timezone
 from models import db, User, Order, Position, Transaction
 
 _engine_lock = threading.Lock()
 
-# Simulated market depth per symbol — represents the aggregate order book
-# from other market participants (not our users).
-# Format: {symbol: {"bids": [[price, qty], ...], "asks": [[price, qty], ...]}}
-_market_depth = {}
+# ─────────────────────────────────────────────────────────────────────────────
+# Market Tape — rolling per-symbol buffer of recent market prints.
+# Each print: {ts, symbol, price, quantity, side, created_at}
+# ─────────────────────────────────────────────────────────────────────────────
+_market_tape = {}
+_MAX_TAPE_PER_SYMBOL = 500
 
-# Total available shares for market simulation per tick.
-_MAX_MARKET_DEPTH_SHARES = 5000
+# Track last cumulative day-volume per symbol to compute per-tick volume delta.
+_last_volume = {}
 
-
-def _ensure_depth(symbol):
-    """Ensure market depth exists for a symbol."""
-    if symbol not in _market_depth:
-        _market_depth[symbol] = {"bids": [], "asks": []}
-
-
-def _update_depth_from_tick(symbol, price, volume):
-    """Update simulated market depth from an incoming tick."""
-    _ensure_depth(symbol)
-    depth = _market_depth[symbol]
-
-    # Generate simulated orders around the tick price
-    # Asks (sellers) slightly above, Bids (buyers) slightly below
-    spread = max(price * 0.0005, 0.01)
-
-    # Limit total depth size
-    if len(depth["asks"]) > 20:
-        depth["asks"] = depth["asks"][-20:]
-    if len(depth["bids"]) > 20:
-        depth["bids"] = depth["bids"][-20:]
-
-    # Add new simulated orders at the tick
-    ask_qty = max(1, min(_MAX_MARKET_DEPTH_SHARES, int(volume * 0.3)) if volume > 0 else 100)
-    bid_qty = max(1, min(_MAX_MARKET_DEPTH_SHARES, int(volume * 0.3)) if volume > 0 else 100)
-
-    depth["asks"].append([round(price + spread, 2), ask_qty])
-    depth["bids"].append([round(price - spread, 2), bid_qty])
-
-    # Sort asks ascending (best ask first), bids descending (best bid first)
-    depth["asks"].sort(key=lambda x: x[0])
-    depth["bids"].sort(key=lambda x: -x[0])
+# Average simulated trade size (shares per individual print).
+_AVG_TRADE_SIZE = 200
 
 
-def _available_market_volume(symbol, side):
-    """Return available volume from simulated market depth for a given side."""
-    _ensure_depth(symbol)
-    depth = _market_depth[symbol]
+def _generate_prints(symbol, price, volume_delta, tick_ts, day_low=None, day_high=None):
+    """Generate realistic market trade prints for a single price tick.
 
-    if side == "BUY":
-        # Buyer needs asks (sellers)
-        return sum(qty for _, qty in depth["asks"])
-    else:
-        # Seller needs bids (buyers)
-        return sum(qty for _, qty in depth["bids"])
-
-
-def _consume_market_depth(symbol, side, quantity, max_price=None):
-    """Consume volume from market depth. Returns list of (price, qty) fills.
-
-    For BUY: consumes asks (sellers), optionally limited by max_price (limit order).
-    For SELL: consumes bids (buyers), optionally limited by min_price.
+    volume_delta — shares traded since the previous tick (0 if unknown).
+    Returns a list of print dicts sorted by execution order.
     """
-    _ensure_depth(symbol)
-    depth = _market_depth[symbol]
-    fills = []
-    remaining = quantity
+    if volume_delta is None or volume_delta <= 0:
+        # Fallback: simulate reasonable market activity even without volume data.
+        volume_delta = random.randint(500, 3000)
 
-    if side == "BUY":
-        book = depth["asks"]  # sorted ascending
-        for i, (price, qty) in enumerate(book):
-            if remaining <= 0:
-                break
-            if max_price is not None and price > max_price:
-                break  # limit order can't fill at this price
-            fill_qty = min(remaining, qty)
-            fills.append((price, fill_qty))
-            remaining -= fill_qty
-            book[i] = [price, qty - fill_qty]
+    # Price dispersion — how far individual prints stray from the tick price.
+    # Use a meaningful fraction of the day's range, floored to a fraction of
+    # the price, so prints vary by at least a few cents (tick-level movement).
+    if day_low is not None and day_high is not None and day_high > day_low:
+        dispersion = max((day_high - day_low) * 0.03, price * 0.0004)
     else:
-        book = depth["bids"]  # sorted descending
-        min_price = max_price  # for SELL, max_price acts as min_price threshold
-        for i, (price, qty) in enumerate(book):
-            if remaining <= 0:
-                break
-            if min_price is not None and price < min_price:
-                break  # limit sell can't fill below limit
-            fill_qty = min(remaining, qty)
-            fills.append((price, fill_qty))
-            remaining -= fill_qty
-            book[i] = [price, qty - fill_qty]
+        dispersion = max(price * 0.0004, 0.01)
 
-    # Clean up zero-qty entries
-    depth["asks"] = [[p, q] for p, q in depth["asks"] if q > 0]
-    depth["bids"] = [[p, q] for p, q in depth["bids"] if q > 0]
+    # Number of individual trades (prints) to generate this tick.
+    num_trades = max(1, min(30, volume_delta // _AVG_TRADE_SIZE))
 
-    return fills
+    prints = []
+    prev_price = price
+    remaining_vol = volume_delta
+
+    for i in range(num_trades):
+        # Each print trades at a slightly different price (Gaussian around tick).
+        trade_price = round(max(0.01, price + random.gauss(0, dispersion)), 2)
+
+        # Distribute volume across trades with realistic size variation.
+        if i == num_trades - 1:
+            trade_qty = max(1, remaining_vol)
+        else:
+            trade_qty = max(
+                1,
+                min(remaining_vol,
+                    random.randint(_AVG_TRADE_SIZE // 2, _AVG_TRADE_SIZE * 3)),
+            )
+        remaining_vol -= trade_qty
+
+        # Aggressor side: uptick → buyer-initiated, downtick → seller-initiated.
+        if trade_price > prev_price:
+            side = "BUY"
+        elif trade_price < prev_price:
+            side = "SELL"
+        else:
+            side = random.choice(["BUY", "SELL"])
+
+        prints.append({
+            "ts": tick_ts,
+            "symbol": symbol,
+            "price": trade_price,
+            "quantity": trade_qty,
+            "side": side,
+            "created_at": datetime.fromtimestamp(tick_ts, tz=timezone.utc).isoformat(),
+        })
+        prev_price = trade_price
+
+        if remaining_vol <= 0:
+            break
+
+    return prints
 
 
-def process_tick(symbol, price, tick_ts):
-    """Process all open orders for a symbol against a new price tick.
+def _add_to_tape(symbol, prints):
+    """Append prints to the rolling tape and trim to max size."""
+    buf = _market_tape.setdefault(symbol, [])
+    buf.extend(prints)
+    if len(buf) > _MAX_TAPE_PER_SYMBOL:
+        del buf[: len(buf) - _MAX_TAPE_PER_SYMBOL]
 
-    Called after each websocket tick/aggregate completes.
+
+def get_recent_trades(limit=30):
+    """Return recent market prints across all symbols (newest first).
+
+    This feeds the 'Live Trades' widget — it shows current market activity
+    (time & sales tape), NOT database orders.
+    """
+    all_prints = []
+    for prints in _market_tape.values():
+        all_prints.extend(prints[-50:])
+    all_prints.sort(key=lambda p: p.get("ts", 0), reverse=True)
+    return all_prints[:limit]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Order Matching
+# ─────────────────────────────────────────────────────────────────────────────
+def process_tick(symbol, price, tick_ts, volume=0, day_low=None, day_high=None):
+    """Process a price tick: generate market prints and fill open orders.
+
+    Called after each quote refresh for every tracked symbol. The generated
+    prints represent the market activity for that tick — they are used both
+    for the Live Trades display and for matching user orders at realistic,
+    varied price levels (not just the lowest price).
     """
     with _engine_lock:
-        # Update simulated market depth
-        _update_depth_from_tick(symbol, price, 0)
+        # ── Compute per-tick volume delta ──
+        prev_vol = _last_volume.get(symbol, 0)
+        volume_delta = max(0, volume - prev_vol) if volume and volume > 0 else 0
+        _last_volume[symbol] = volume
 
-        # Find all OPEN or PARTIAL orders for this symbol
-        orders = Order.query.filter(
-            Order.symbol == symbol,
-            Order.status.in_(["OPEN", "PARTIAL"]),
-        ).order_by(Order.created_at.asc()).all()
+        # ── Generate market prints for this tick ──
+        prints = _generate_prints(
+            symbol, price, volume_delta, tick_ts, day_low, day_high,
+        )
+        if not prints:
+            return
+        _add_to_tape(symbol, prints)
 
+        # ── Build liquidity pools from prints ──
+        # BUY orders consume ask-side liquidity (sorted ascending = best ask first).
+        # SELL orders consume bid-side liquidity (sorted descending = best bid first).
+        # Separate copies so the two sides don't deplete each other.
+        ask_pool = [{"price": p["price"], "quantity": p["quantity"]} for p in prints]
+        bid_pool = [{"price": p["price"], "quantity": p["quantity"]} for p in prints]
+        ask_pool.sort(key=lambda x: x["price"])
+        bid_pool.sort(key=lambda x: -x["price"])
+
+        # ── Match open orders against the liquidity (FIFO by creation time) ──
+        orders = (
+            Order.query.filter(
+                Order.symbol == symbol,
+                Order.status.in_(["OPEN", "PARTIAL"]),
+            )
+            .order_by(Order.created_at.asc())
+            .all()
+        )
         if not orders:
-            return  # no orders to process
+            return
 
         matched_any = False
 
@@ -133,41 +171,34 @@ def process_tick(symbol, price, tick_ts):
             if remaining <= 0:
                 continue
 
-            if order.order_type == "MARKET":
-                # Market order: fill at current tick price, limited by market depth
-                avail = _available_market_volume(symbol, order.side)
-                if avail <= 0:
-                    continue  # no corresponding market orders to match against
-
-                fill_qty = min(remaining, avail)
-                fills = _consume_market_depth(symbol, order.side, fill_qty)
-
-                for fill_price, fill_qty in fills:
-                    _execute_fill(order, fill_price, fill_qty, tick_ts)
+            if order.side == "BUY":
+                # Walk asks from lowest price upward.
+                for lvl in ask_pool:
+                    if remaining <= 0:
+                        break
+                    if lvl["quantity"] <= 0:
+                        continue
+                    if order.order_type == "LIMIT" and lvl["price"] > order.limit_price:
+                        break  # limit buy can't fill above the limit
+                    fill_qty = min(remaining, lvl["quantity"])
+                    _execute_fill(order, lvl["price"], fill_qty, tick_ts)
+                    remaining -= fill_qty
+                    lvl["quantity"] -= fill_qty
                     matched_any = True
-
-            elif order.order_type == "LIMIT":
-                # Limit order: only fill if tick crosses limit price
-                if order.side == "BUY" and price <= order.limit_price:
-                    avail = _available_market_volume(symbol, "BUY")
-                    if avail <= 0:
+            else:  # SELL
+                # Walk bids from highest price downward.
+                for lvl in bid_pool:
+                    if remaining <= 0:
+                        break
+                    if lvl["quantity"] <= 0:
                         continue
-                    fill_qty = min(remaining, avail)
-                    # Only fill up to limit price
-                    fills = _consume_market_depth(symbol, "BUY", fill_qty, max_price=order.limit_price)
-                    for fill_price, fill_qty in fills:
-                        _execute_fill(order, fill_price, fill_qty, tick_ts)
-                        matched_any = True
-
-                elif order.side == "SELL" and price >= order.limit_price:
-                    avail = _available_market_volume(symbol, "SELL")
-                    if avail <= 0:
-                        continue
-                    fill_qty = min(remaining, avail)
-                    fills = _consume_market_depth(symbol, "SELL", fill_qty, max_price=order.limit_price)
-                    for fill_price, fill_qty in fills:
-                        _execute_fill(order, fill_price, fill_qty, tick_ts)
-                        matched_any = True
+                    if order.order_type == "LIMIT" and lvl["price"] < order.limit_price:
+                        break  # limit sell can't fill below the limit
+                    fill_qty = min(remaining, lvl["quantity"])
+                    _execute_fill(order, lvl["price"], fill_qty, tick_ts)
+                    remaining -= fill_qty
+                    lvl["quantity"] -= fill_qty
+                    matched_any = True
 
             # Update order status
             if order.filled_quantity >= order.quantity:
@@ -180,7 +211,7 @@ def process_tick(symbol, price, tick_ts):
 
 
 def _execute_fill(order, price, quantity, tick_ts):
-    """Execute a single fill for an order — update position, balance, transaction."""
+    """Execute a single fill — update order, position, cash, and record txn."""
     user = order.user
     total = price * quantity
 
@@ -215,7 +246,9 @@ def _execute_fill(order, price, quantity, tick_ts):
             db.session.add(position)
         else:
             new_qty = position.quantity + quantity
-            position.avg_cost = ((position.avg_cost * position.quantity) + (price * quantity)) / new_qty
+            position.avg_cost = (
+                (position.avg_cost * position.quantity) + (price * quantity)
+            ) / new_qty
             position.quantity = new_qty
     else:  # SELL
         user.cash_balance += total
@@ -226,6 +259,9 @@ def _execute_fill(order, price, quantity, tick_ts):
                 position.avg_cost = 0.0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Order Management
+# ─────────────────────────────────────────────────────────────────────────────
 def create_order(user_id, symbol, side, order_type, quantity, limit_price=None):
     """Create a new order. Returns (success, order_or_error_message)."""
     symbol = symbol.strip().upper()
@@ -245,12 +281,29 @@ def create_order(user_id, symbol, side, order_type, quantity, limit_price=None):
     if not user:
         return False, "User not found"
 
-    # For SELL: check user has enough shares
+    # For SELL: check user has enough shares considering pending sell orders
     if side == "SELL":
         position = Position.query.filter_by(user_id=user_id, symbol=symbol).first()
-        if not position or position.quantity < quantity:
-            current_qty = position.quantity if position else 0
-            return False, f"Insufficient shares. You have {current_qty} shares of {symbol}."
+        if not position or position.quantity <= 0:
+            return False, f"Insufficient shares. You have 0 shares of {symbol}."
+        pending_sells = Order.query.filter(
+            Order.user_id == user_id,
+            Order.symbol == symbol,
+            Order.side == "SELL",
+            Order.status.in_(["OPEN", "PARTIAL"]),
+        ).all()
+        pending_qty = sum((o.quantity - o.filled_quantity) for o in pending_sells)
+        available = position.quantity - pending_qty
+        if available <= 0:
+            return False, (
+                f"No available shares of {symbol} to sell. "
+                f"All {position.quantity} shares are committed to pending sell orders."
+            )
+        if quantity > available:
+            return False, (
+                f"Insufficient shares. You have {available} sellable shares of "
+                f"{symbol} (your position: {position.quantity}, already selling: {pending_qty})."
+            )
 
     # For BUY: estimate cost and check cash (for limit, use limit price; for market, use last price)
     from app import _cache

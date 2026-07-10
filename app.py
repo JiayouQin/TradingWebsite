@@ -1,17 +1,17 @@
 """
-Stock Tracker Backend — Massive API (Polygon-compatible)
+Stock Tracker Backend — Financial Modeling Prep (FMP) API
 
 Architecture
 ─────────────
-  • Background thread fetches daily OHLCV from Massive /v2/aggs/grouped
-    every 30 s. This returns real price, dayLow, dayHigh, and volume
-    for ALL US stocks in a single request — exactly what the table needs.
+  • Background thread fetches live quotes from FMP /stable/quote
+    every 6 s (respects 300 req/min rate limit). Returns real price,
+    dayOpen, dayLow, dayHigh, volume, change for ALL tracked stocks
+    in a single request.
   • Current quotes stored in memory (_cache["quotes"]).
-  • 30-second-interval price history stored in memory (_trend).
-    Since real-time data requires a paid Massive plan, trends use
-    realistic simulation seeded from the real daily open/close range.
+  • 6-second-interval price history stored in memory (_trend).
   • History persisted to local JSON files every 30 minutes (data/history/).
-  • The browser only ever talks to our Flask backend — never to Massive.
+  • Historical daily bars bootstrapped at startup from FMP /stable/historical-price-eod.
+  • The browser only ever talks to our Flask backend — never to FMP.
 """
 import os
 import threading
@@ -22,15 +22,22 @@ import math
 import logging
 import atexit
 from datetime import datetime, timezone, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin
 
 import requests
-from websocket import WebSocketApp
 from dotenv import load_dotenv
 from flask import Flask, jsonify, render_template, request, session, redirect, url_for, flash
 
-from models import db, User, Order, Position, Transaction
-from auth import login_required, login_required_json, get_current_user, authenticate_user, register_user
+from models import db, User, Order, Position, Transaction, CashTransfer, BalanceSnapshot
+from auth import (
+    login_required,
+    login_required_json,
+    api_key_required_json,
+    get_current_user,
+    authenticate_user,
+    register_user,
+)
 import trading_engine
 
 load_dotenv()
@@ -39,16 +46,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ─────────────────────────────────────────────────────────────────────────────
-API_KEY = os.getenv("MASSIVE_API_KEY", "").strip() or os.getenv("FMP_API_KEY", "").strip()
-API_BASE = os.getenv("API_BASE", "https://api.massive.com")
-if (not API_KEY) or API_KEY.lower() in ("demo", "test", "your_api_key_here"):
-    raise RuntimeError("MASSIVE_API_KEY is required. Demo/simulated mode is disabled.")
+API_KEY = os.getenv("FMP_API_KEY", "").strip()
+API_BASE = os.getenv("FMP_API_BASE", "https://financialmodelingprep.com/stable").rstrip("/")
+if not API_KEY or API_KEY.lower() in ("demo", "test", "your_api_key_here", ""):
+    raise RuntimeError("FMP_API_KEY is required.")
 
-# 20 major US stocks.
-# SpaceX is a private company and NOT publicly traded, so it has no ticker
-# symbol on any exchange and cannot be included in a live stock tracker.
+# 50 major US stocks.
 STOCKS = [
-    # ── Magnificent 7 ──────────────────────────────────────────
     {"symbol": "AAPL",  "name": "Apple Inc.",               "sector": "Technology"},
     {"symbol": "MSFT",  "name": "Microsoft Corporation",    "sector": "Technology"},
     {"symbol": "GOOGL", "name": "Alphabet Inc.",            "sector": "Technology"},
@@ -56,7 +60,6 @@ STOCKS = [
     {"symbol": "NVDA",  "name": "NVIDIA Corporation",       "sector": "Semiconductor"},
     {"symbol": "META",  "name": "Meta Platforms, Inc.",     "sector": "Technology"},
     {"symbol": "TSLA",  "name": "Tesla, Inc.",              "sector": "Automotive"},
-    # ── Major semiconductors ──────────────────────────────────
     {"symbol": "AMD",   "name": "Advanced Micro Devices",   "sector": "Semiconductor"},
     {"symbol": "INTC",  "name": "Intel Corporation",        "sector": "Semiconductor"},
     {"symbol": "AVGO",  "name": "Broadcom Inc.",            "sector": "Semiconductor"},
@@ -67,10 +70,39 @@ STOCKS = [
     {"symbol": "ARM",   "name": "Arm Holdings PLC",         "sector": "Semiconductor"},
     {"symbol": "MRVL",  "name": "Marvell Technology",       "sector": "Semiconductor"},
     {"symbol": "LRCX",  "name": "Lam Research Corporation", "sector": "Semiconductor"},
-    # ── Other major large caps ────────────────────────────────
     {"symbol": "JPM",   "name": "JPMorgan Chase & Co.",     "sector": "Financial"},
     {"symbol": "V",     "name": "Visa Inc.",                "sector": "Financial"},
     {"symbol": "UNH",   "name": "UnitedHealth Group",       "sector": "Healthcare"},
+    {"symbol": "SNDK",  "name": "Sandisk Corporation",       "sector": "Technology"},
+    {"symbol": "NFLX",  "name": "Netflix, Inc.",             "sector": "Communication"},
+    {"symbol": "DIS",   "name": "The Walt Disney Company",   "sector": "Communication"},
+    {"symbol": "AMC",   "name": "AMC Entertainment Holdings", "sector": "Communication"},
+    {"symbol": "CSCO",  "name": "Cisco Systems, Inc.",       "sector": "Technology"},
+    {"symbol": "ORCL",  "name": "Oracle Corporation",        "sector": "Technology"},
+    {"symbol": "IBM",   "name": "International Business Machines", "sector": "Technology"},
+    {"symbol": "ADBE",  "name": "Adobe Inc.",                "sector": "Technology"},
+    {"symbol": "CRM",   "name": "Salesforce, Inc.",          "sector": "Technology"},
+    {"symbol": "PYPL",  "name": "PayPal Holdings, Inc.",     "sector": "Financial"},
+    {"symbol": "UBER",  "name": "Uber Technologies, Inc.",   "sector": "Technology"},
+    {"symbol": "SHOP",  "name": "Shopify Inc.",              "sector": "Technology"},
+    {"symbol": "COST",  "name": "Costco Wholesale Corporation", "sector": "Consumer"},
+    {"symbol": "WMT",   "name": "Walmart Inc.",              "sector": "Consumer"},
+    {"symbol": "HD",    "name": "The Home Depot, Inc.",      "sector": "Consumer"},
+    {"symbol": "NKE",   "name": "NIKE, Inc.",                "sector": "Consumer"},
+    {"symbol": "PEP",   "name": "PepsiCo, Inc.",             "sector": "Consumer"},
+    {"symbol": "KO",    "name": "The Coca-Cola Company",     "sector": "Consumer"},
+    {"symbol": "MCD",   "name": "McDonald's Corporation",     "sector": "Consumer"},
+    {"symbol": "BA",    "name": "The Boeing Company",        "sector": "Industrial"},
+    {"symbol": "CAT",   "name": "Caterpillar Inc.",          "sector": "Industrial"},
+    {"symbol": "GE",    "name": "GE Aerospace",              "sector": "Industrial"},
+    {"symbol": "XOM",   "name": "Exxon Mobil Corporation",   "sector": "Energy"},
+    {"symbol": "CVX",   "name": "Chevron Corporation",       "sector": "Energy"},
+    {"symbol": "PFE",   "name": "Pfizer Inc.",               "sector": "Healthcare"},
+    {"symbol": "JNJ",   "name": "Johnson & Johnson",         "sector": "Healthcare"},
+    {"symbol": "ABT",   "name": "Abbott Laboratories",       "sector": "Healthcare"},
+    {"symbol": "T",     "name": "AT&T Inc.",                 "sector": "Communication"},
+    {"symbol": "TMUS",  "name": "T-Mobile US, Inc.",         "sector": "Communication"},
+    {"symbol": "VZ",    "name": "Verizon Communications",    "sector": "Communication"},
 ]
 
 SYMBOLS = [s["symbol"] for s in STOCKS]
@@ -78,25 +110,16 @@ SYMBOL_SET = set(SYMBOLS)
 SYMBOL_INFO = {s["symbol"]: s for s in STOCKS}
 
 HISTORY_DIR = os.getenv("HISTORY_DIR", os.path.join(os.getcwd(), "data", "history"))
-REFRESH_INTERVAL = int(os.getenv("REFRESH_INTERVAL", "15"))     # trend/persist cadence
+REFRESH_INTERVAL = int(os.getenv("REFRESH_INTERVAL", "6"))
 LIVE_POLL_INTERVAL = float(os.getenv("LIVE_POLL_INTERVAL", "1"))
-PERSIST_INTERVAL = int(os.getenv("PERSIST_INTERVAL", "1800"))   # 30-minute save
-MAX_TREND_POINTS = int(os.getenv("MAX_TREND_POINTS", "2880"))  # ~24 h of 30 s data
-TICKER_BOOTSTRAP_MAX_PAGES = int(os.getenv("TICKER_BOOTSTRAP_MAX_PAGES", "50"))
-HISTORICAL_START_DATE = os.getenv("HISTORICAL_START_DATE", "2000-01-01")
-HISTORICAL_MAX_PAGES = int(os.getenv("HISTORICAL_MAX_PAGES", "500"))
-MASSIVE_WS_URL = os.getenv("MASSIVE_WS_URL", "wss://delayed.massive.com/stocks")
-WS_RECONNECT_SECONDS = int(os.getenv("WS_RECONNECT_SECONDS", "5"))
-WS_AUTH_HEADER_NAME = os.getenv("WS_AUTH_HEADER_NAME", "auth").strip()
-WS_AUTH_HEADER_VALUE_TEMPLATE = os.getenv("WS_AUTH_HEADER_VALUE_TEMPLATE", "{api_key}").strip()
-WS_SEND_AUTH_MESSAGE = os.getenv("WS_SEND_AUTH_MESSAGE", "true").strip().lower() in ("1", "true", "yes", "on")
-LIVE_BUFFER_SECONDS = int(os.getenv("LIVE_BUFFER_SECONDS", "300"))
-MAX_LIVE_MINUTE_POINTS = int(os.getenv("MAX_LIVE_MINUTE_POINTS", "10080"))
+PERSIST_INTERVAL = int(os.getenv("PERSIST_INTERVAL", "1800"))
+MAX_TREND_POINTS = int(os.getenv("MAX_TREND_POINTS", "2880"))
+HISTORICAL_START_DATE = os.getenv("HISTORICAL_START_DATE", "2020-01-01")
+HISTORICAL_MAX_PAGES = int(os.getenv("HISTORICAL_MAX_PAGES", "50"))
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "dev-secret-change-in-production-abc123")
 
-# ── Database configuration ───────────────────────────────────────────────────
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{os.path.join(os.getcwd(), 'data', 'stocktracker.db')}")
 app.config["SQLALCHEMY_DATABASE_URI"] = DATABASE_URL
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
@@ -106,19 +129,15 @@ db.init_app(app)
 with app.app_context():
     db.create_all()
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Thread-safe state
-# ─────────────────────────────────────────────────────────────────────────────
 _lock = threading.Lock()
 
 _cache = {
-    "quotes": {},        # {symbol: {name, price, change, dayLow, dayHigh, volume, ...}}
+    "quotes": {},
     "last_updated": None,
     "error": None,
     "mode": "live",
 }
 
-# 30-second interval trend:  {symbol: [{"t": iso, "ts": epoch, "price": float, "volume": int}, ...]}
 _trend = {sym: [] for sym in SYMBOLS}
 _ticker_universe = []
 _ticker_universe_loaded_at = None
@@ -127,1028 +146,304 @@ _historical_loaded_at = None
 _historical_error = None
 _historical_loading = True
 
-# live websocket buffers
-_live_second_bars = {sym: [] for sym in SYMBOLS}   # rolling 5m buffer (per-second aggs)
-_live_trade_ticks = {sym: [] for sym in SYMBOLS}   # rolling 5m buffer (raw trade ticks)
-_live_minute_bars = {sym: [] for sym in SYMBOLS}   # completed minute bars aggregated from seconds
-_live_minute_bucket = {sym: None for sym in SYMBOLS}
-_live_last_second_ts = {sym: None for sym in SYMBOLS}
-_live_ws_state = {
-    "connected": False,
-    "last_error": None,
-    "last_message_at": None,
-    "messages_total": 0,
-    "trade_ticks_total": 0,
-    "agg_bars_total": 0,
-    "status_messages_total": 0,
-    "last_status_message": None,
-    "last_trade_at": None,
-    "last_agg_at": None,
-}
-
 _last_persist = None
+_last_balance_snapshot_at = None
+BALANCE_SNAPSHOT_INTERVAL = 300
 
-# single-owner background service lock (prevents duplicate threads across gunicorn workers)
 _bg_owner_lock_fd = None
 BACKGROUND_LOCK_FILE = os.getenv(
     "BACKGROUND_LOCK_FILE",
     os.path.join(os.getcwd(), "data", "stock-tracker-bg.lock"),
 )
 
+# Rate limiting: FMP allows 300 requests/min. We limit to avoid hitting the ceiling.
+# Thread-safe token-bucket approach.
+_FMP_CALL_COUNT = 0
+_FMP_CALL_RESET_AT = time.monotonic()
+_fmp_rate_lock = threading.Lock()
+_FMP_MAX_CALLS = 250  # leave 50 buffer below 300/min
+
+
+def _fmp_get(path, params=None):
+    """Make a rate-limited GET request to the FMP API (thread-safe)."""
+    global _FMP_CALL_COUNT, _FMP_CALL_RESET_AT
+    sleep_needed = 0.0
+    with _fmp_rate_lock:
+        now = time.monotonic()
+        if now - _FMP_CALL_RESET_AT >= 60.0:
+            _FMP_CALL_COUNT = 0
+            _FMP_CALL_RESET_AT = now
+        _FMP_CALL_COUNT += 1
+        if _FMP_CALL_COUNT > _FMP_MAX_CALLS:
+            sleep_needed = max(0.001, 60.0 - (now - _FMP_CALL_RESET_AT))
+            logging.warning("[fmp-rate] Approaching limit (%d/300). Sleeping %.1fs", _FMP_CALL_COUNT, sleep_needed)
+    # Sleep OUTSIDE the lock so other threads aren't blocked while we wait
+    if sleep_needed > 0:
+        time.sleep(sleep_needed)
+        with _fmp_rate_lock:
+            _FMP_CALL_COUNT = 0
+            _FMP_CALL_RESET_AT = time.monotonic()
+    p = dict(params or {})
+    p["apikey"] = API_KEY
+    url = f"{API_BASE}{path}"
+    r = requests.get(url, params=p, timeout=20)
+    r.raise_for_status()
+    return r.json()
+
 
 def _iso_from_ts(ts):
     return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
 
 
-def _merge_minute_bar(bucket, sec):
-    """Merge a second aggregate into a minute OHLCV bucket."""
-    if bucket is None:
-        return {
-            "minute_ts": int(sec["ts"] // 60) * 60,
-            "o": sec["o"],
-            "h": sec["h"],
-            "l": sec["l"],
-            "c": sec["c"],
-            "v": int(sec.get("v") or 0),
-        }
-
-    bucket["h"] = max(bucket["h"], sec["h"])
-    bucket["l"] = min(bucket["l"], sec["l"])
-    bucket["c"] = sec["c"]
-    bucket["v"] += int(sec.get("v") or 0)
-    return bucket
-
-
-def _bucket_to_bar(bucket):
-    """Convert minute bucket to normalised bar shape used by frontend."""
-    ts = float(bucket["minute_ts"])
-    return {
-        "t": _iso_from_ts(ts),
-        "ts": ts,
-        "o": bucket["o"],
-        "h": bucket["h"],
-        "l": bucket["l"],
-        "c": bucket["c"],
-        "v": int(bucket.get("v") or 0),
-    }
-
-
-def _update_quote_from_live_bar(symbol, sec_bar):
-    """Push live per-second updates into quote cache for table freshness."""
+# ─────────────────────────────────────────────────────────────────────────────
+# FMP Normalisers
+# ─────────────────────────────────────────────────────────────────────────────
+def _normalise_fmp_quote(raw):
+    """Normalise a single stock quote from FMP /stable/quote endpoint.
+    
+    FMP quote fields: symbol, name, price, change, changesPercentage,
+    dayLow, dayHigh, yearHigh, yearLow, marketCap, priceAvg50,
+    priceAvg200, volume, avgVolume, open, previousClose, timestamp
+    """
+    if not isinstance(raw, dict): return None
+    symbol = (raw.get("symbol") or "").upper()
+    if symbol not in SYMBOL_SET: return None
     info = SYMBOL_INFO[symbol]
-    q = _cache["quotes"].get(symbol, {
-        "symbol": symbol,
-        "name": info["name"],
-        "sector": info["sector"],
-        "price": sec_bar["c"],
-        "change": 0.0,
-        "changePercent": 0.0,
-        "dayLow": sec_bar["l"],
-        "dayHigh": sec_bar["h"],
-        "volume": int(sec_bar.get("v") or 0),
-        "previousClose": None,
-        "marketCap": None,
-    })
+    price = raw.get("price")
+    if price is None: return None
+    try: price = float(price)
+    except Exception: return None
+    if not math.isfinite(price): return None
+    day_open = raw.get("open")
+    if day_open is not None:
+        try: day_open = float(day_open)
+        except Exception: day_open = None
+        if day_open is not None and not math.isfinite(day_open): day_open = None
+    prev_close = raw.get("previousClose")
+    if prev_close is not None:
+        try: prev_close = float(prev_close)
+        except Exception: prev_close = None
+        if prev_close is not None and not math.isfinite(prev_close): prev_close = None
+    change = raw.get("change")
+    if change is not None:
+        try: change = float(change)
+        except Exception: change = 0.0
+        if not math.isfinite(change): change = 0.0
+        change = round(change, 2)
+    else:
+        baseline = day_open if (day_open is not None and day_open > 0) else prev_close
+        if baseline is None or baseline <= 0: baseline = price
+        change = round(price - baseline, 2)
+    change_pct = raw.get("changesPercentage")
+    if change_pct is not None:
+        try: change_pct = float(change_pct)
+        except Exception: change_pct = round((change / (price - change)) * 100, 2) if (price - change) != 0 else 0.0
+        if not math.isfinite(change_pct): change_pct = 0.0
+    else:
+        baseline = day_open if (day_open is not None and day_open > 0) else prev_close
+        change_pct = round((change / baseline) * 100, 2) if baseline and baseline > 0 else 0.0
+    day_low = raw.get("dayLow")
+    if day_low is not None:
+        try: day_low = float(day_low)
+        except Exception: day_low = None
+    day_high = raw.get("dayHigh")
+    if day_high is not None:
+        try: day_high = float(day_high)
+        except Exception: day_high = None
+    volume = raw.get("volume")
+    if volume is not None:
+        try: volume = int(float(volume))
+        except Exception: volume = 0
+    else:
+        volume = 0
+    return {"symbol": symbol, "name": info["name"], "sector": info["sector"],
+            "price": price, "change": change, "changePercent": round(change_pct, 2),
+            "dayOpen": day_open, "dayLow": day_low, "dayHigh": day_high,
+            "volume": volume, "previousClose": prev_close,
+            "marketCap": raw.get("marketCap")}
 
-    prev_close = q.get("previousClose")
-    day_low = q.get("dayLow")
-    day_high = q.get("dayHigh")
 
-    q["price"] = sec_bar["c"]
-    q["dayLow"] = sec_bar["l"] if day_low is None else min(day_low, sec_bar["l"])
-    q["dayHigh"] = sec_bar["h"] if day_high is None else max(day_high, sec_bar["h"])
-    q["volume"] = int((q.get("volume") or 0) + int(sec_bar.get("v") or 0))
-
-    if prev_close:
-        change = round(q["price"] - prev_close, 2)
-        q["change"] = change
-        q["changePercent"] = round((change / prev_close) * 100, 2) if prev_close else 0.0
-
-    _cache["quotes"][symbol] = q
-    _cache["last_updated"] = datetime.now(timezone.utc).isoformat()
-
-
-def _ingest_live_second_bar(symbol, sec_bar):
-    """Store second bars, maintain 5-minute buffer, and roll completed minute bars.
-
-    Buffer trimming uses ingestion time (wall clock) instead of data timestamp,
-    because delayed-data plans deliver messages with timestamps ~15 min old.
+def _normalise_fmp_daily_bar(raw):
+    """Normalise a single daily bar from FMP /stable/historical-price-eod.
+    
+    Fields: date, open, high, low, close, volume
     """
-    now_ts = datetime.now(timezone.utc).timestamp()
-    cutoff_ts = now_ts - LIVE_BUFFER_SECONDS
-    minute_ts = int(sec_bar["ts"] // 60) * 60
-
-    with _lock:
-        last_ts = _live_last_second_ts.get(symbol)
-        curr_ts = sec_bar.get("ts")
-        if last_ts is not None and curr_ts is not None and curr_ts <= last_ts:
-            return
-
-        # Attach ingestion timestamp for delayed-data-safe trimming
-        sec_bar_with_meta = dict(sec_bar)
-        sec_bar_with_meta["_ingested_ts"] = now_ts
-
-        second_buf = _live_second_bars.setdefault(symbol, [])
-        second_buf.append(sec_bar_with_meta)
-        second_buf = [p for p in second_buf if p.get("_ingested_ts", p.get("ts", 0)) >= cutoff_ts]
-        _live_second_bars[symbol] = second_buf
-        _live_last_second_ts[symbol] = curr_ts
-
-        bucket = _live_minute_bucket.get(symbol)
-        if bucket is None:
-            _live_minute_bucket[symbol] = _merge_minute_bar(None, sec_bar)
-        elif bucket["minute_ts"] == minute_ts:
-            _live_minute_bucket[symbol] = _merge_minute_bar(bucket, sec_bar)
-        else:
-            completed = _bucket_to_bar(bucket)
-            minute_buf = _live_minute_bars.setdefault(symbol, [])
-            minute_buf.append(completed)
-            if len(minute_buf) > MAX_LIVE_MINUTE_POINTS:
-                _live_minute_bars[symbol] = minute_buf[-MAX_LIVE_MINUTE_POINTS:]
-            _live_minute_bucket[symbol] = _merge_minute_bar(None, sec_bar)
-
-        _update_quote_from_live_bar(symbol, sec_bar)
-
-    # Process trading orders after each tick (outside _lock)
+    if not isinstance(raw, dict): return None
+    date_str = raw.get("date") or raw.get("Date") or ""
+    if not date_str: return None
     try:
-        with app.app_context():
-            trading_engine.process_tick(symbol, sec_bar["c"], sec_bar.get("ts", now_ts))
-    except Exception as e:
-        logging.warning("[trading-engine] tick processing error for %s: %s", symbol, e)
+        dt = datetime.fromisoformat(date_str[:10])
+        dt = dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+    ts = dt.timestamp()
+    o, h, l, c = raw.get("open"), raw.get("high"), raw.get("low"), raw.get("close")
+    if any(v is None for v in (o, h, l, c)): return None
+    try: o, h, l, c = float(o), float(h), float(l), float(c)
+    except Exception: return None
+    if not all(math.isfinite(v) for v in (o, h, l, c)): return None
+    v = raw.get("volume")
+    try: volume = int(float(v)) if v is not None else 0
+    except Exception: volume = 0
+    return {"t": dt.isoformat(), "ts": ts, "o": o, "h": h, "l": l, "c": c, "v": volume}
 
 
-def _ingest_live_trade_tick(symbol, trade_tick):
-    """Apply trade-tick price updates for faster quote refresh than 1s aggs.
-
-    Buffer trimming uses ingestion time (wall clock) because delayed-data
-    plans deliver messages with timestamps ~15 min old.
+# ─────────────────────────────────────────────────────────────────────────────
+# Quote & History Fetching
+# ─────────────────────────────────────────────────────────────────────────────
+def _fetch_fmp_quotes():
+    """Fetch live quotes for all tracked symbols from FMP /stable/quote.
+    
+    Free plan only supports one symbol per request, so we fetch concurrently
+    using a thread pool (8 workers) for speed.
     """
-    with _lock:
-        now_ts = datetime.now(timezone.utc).timestamp()
-        cutoff_ts = now_ts - LIVE_BUFFER_SECONDS
-
-        trade_buf = _live_trade_ticks.setdefault(symbol, [])
-        trade_buf.append({
-            "symbol": symbol,
-            "price": float(trade_tick["price"]),
-            "size": int(trade_tick.get("size") or 0),
-            "ts": float(trade_tick.get("ts") or now_ts),
-            "t": _iso_from_ts(float(trade_tick.get("ts") or now_ts)),
-            "_ingested_ts": now_ts,
-        })
-        _live_trade_ticks[symbol] = [p for p in trade_buf if p.get("_ingested_ts", p.get("ts", 0)) >= cutoff_ts]
-
-        info = SYMBOL_INFO[symbol]
-        q = _cache["quotes"].get(symbol, {
-            "symbol": symbol,
-            "name": info["name"],
-            "sector": info["sector"],
-            "price": trade_tick["price"],
-            "change": 0.0,
-            "changePercent": 0.0,
-            "dayLow": trade_tick["price"],
-            "dayHigh": trade_tick["price"],
-            "volume": int(trade_tick.get("size") or 0),
-            "previousClose": None,
-            "marketCap": None,
-        })
-
-        prev_close = q.get("previousClose")
-        px = float(trade_tick["price"])
-
-        q["price"] = px
-        day_low = q.get("dayLow")
-        day_high = q.get("dayHigh")
-        q["dayLow"] = px if day_low is None else min(day_low, px)
-        q["dayHigh"] = px if day_high is None else max(day_high, px)
-        q["volume"] = int((q.get("volume") or 0) + int(trade_tick.get("size") or 0))
-
-        if prev_close:
-            change = round(px - prev_close, 2)
-            q["change"] = change
-            q["changePercent"] = round((change / prev_close) * 100, 2) if prev_close else 0.0
-
-        _cache["quotes"][symbol] = q
-        _cache["last_updated"] = datetime.now(timezone.utc).isoformat()
-
-
-def _normalise_ws_second_bar(raw):
-    """Map websocket per-second aggregate payload to normalized bar shape."""
-    if not isinstance(raw, dict):
-        return None
-
-    symbol = (raw.get("sym") or raw.get("S") or raw.get("symbol") or "").upper()
-    if symbol not in SYMBOL_SET:
-        return None
-
-    o = raw.get("o")
-    h = raw.get("h")
-    l = raw.get("l")
-    c = raw.get("c")
-    if not all(v is not None for v in (o, h, l, c)):
-        return None
-
-    try:
-        o = float(o)
-        h = float(h)
-        l = float(l)
-        c = float(c)
-    except Exception:
-        return None
-
-    if not all(math.isfinite(v) for v in (o, h, l, c)):
-        return None
-
-    # Polygon/Massive per-second aggregate payloads include event end/start in ms.
-    raw_ts = raw.get("e")
-    if raw_ts is None:
-        raw_ts = raw.get("t")
-    if raw_ts is None:
-        raw_ts = raw.get("s")
-    if raw_ts is None:
-        return None
-
-    ts = float(raw_ts)
-    if ts > 10_000_000_000:  # ms -> s
-        ts = ts / 1000.0
-
-    v = raw.get("v")
-    try:
-        vol = int(float(v)) if v is not None else 0
-    except Exception:
-        vol = 0
-
-    return {
-        "symbol": symbol,
-        "t": _iso_from_ts(ts),
-        "ts": ts,
-        "o": o,
-        "h": h,
-        "l": l,
-        "c": c,
-        "v": vol,
-    }
-
-
-def _normalise_ws_trade(raw):
-    """Map websocket trade payload to normalized tick shape.
-
-    Massive/Polygon trade stream commonly uses:
-      ev='T', sym, p(price), s(size), t(timestamp ms)
-    """
-    if not isinstance(raw, dict):
-        return None
-
-    symbol = (raw.get("sym") or raw.get("S") or raw.get("symbol") or "").upper()
-    if symbol not in SYMBOL_SET:
-        return None
-
-    price_raw = raw.get("p") if raw.get("p") is not None else raw.get("price")
-    if price_raw is None:
-        return None
-
-    try:
-        price = float(price_raw)
-    except Exception:
-        return None
-    if not math.isfinite(price):
-        return None
-
-    ts_raw = raw.get("t")
-    if ts_raw is None:
-        ts_raw = raw.get("e")
-    if ts_raw is None:
-        ts_raw = raw.get("timestamp")
-
-    try:
-        ts = float(ts_raw) if ts_raw is not None else datetime.now(timezone.utc).timestamp()
-    except Exception:
-        ts = datetime.now(timezone.utc).timestamp()
-    if ts > 10_000_000_000:
-        ts = ts / 1000.0
-
-    size_raw = raw.get("s") if raw.get("s") is not None else raw.get("size")
-    try:
-        size = int(float(size_raw)) if size_raw is not None else 0
-    except Exception:
-        size = 0
-
-    return {
-        "symbol": symbol,
-        "price": price,
-        "size": size,
-        "ts": ts,
-    }
-
-
-def _set_live_ws_state(**kwargs):
-    with _lock:
-        _live_ws_state.update(kwargs)
-
-
-def _build_ws_headers():
-    """Build websocket auth headers from environment config."""
-    if not WS_AUTH_HEADER_NAME:
-        return []
-
-    try:
-        auth_value = WS_AUTH_HEADER_VALUE_TEMPLATE.format(api_key=API_KEY)
-    except Exception:
-        auth_value = API_KEY
-
-    auth_value = (auth_value or "").strip()
-    if not auth_value:
-        return []
-
-    return [f"{WS_AUTH_HEADER_NAME}: {auth_value}"]
-
-
-# Raw message debug counter (logs first N messages verbatim for troubleshooting)
-_ws_raw_msg_count = 0
-_WS_RAW_DEBUG_LIMIT = 15
-
-
-def _run_live_ws_stream():
-    """Connect to Massive websocket and ingest per-second aggregates for all symbols."""
-    global _ws_raw_msg_count
-    aggregate_subscribe_params = ",".join(f"A.{s}" for s in SYMBOLS)
-    trade_subscribe_params = ",".join(f"T.{s}" for s in SYMBOLS)
-
-    while True:
-        ws_app = None
-        ws_headers = _build_ws_headers()
-        send_auth_message = WS_SEND_AUTH_MESSAGE or not ws_headers
+    def _fetch_one(symbol):
         try:
-            def on_open(ws):
-                _set_live_ws_state(connected=True, last_error=None)
-                if send_auth_message:
-                    ws.send(json.dumps({"action": "auth", "params": API_KEY}))
-                ws.send(json.dumps({"action": "subscribe", "params": aggregate_subscribe_params}))
-                ws.send(json.dumps({"action": "subscribe", "params": trade_subscribe_params}))
-                logging.info(
-                    "[live-ws] connected and subscribed to %d symbols (A.* + T.*, header_auth=%s, auth_message=%s)",
-                    len(SYMBOLS),
-                    bool(ws_headers),
-                    send_auth_message,
-                )
-
-            def on_message(_ws, message):
-                now_iso = datetime.now(timezone.utc).isoformat()
-                _set_live_ws_state(last_message_at=now_iso)
-
-                # Log first few raw messages verbatim to diagnose auth/subscription issues
-                global _ws_raw_msg_count
-                if _ws_raw_msg_count < _WS_RAW_DEBUG_LIMIT:
-                    _ws_raw_msg_count += 1
-                    preview = message[:500] if isinstance(message, str) else str(message)[:500]
-                    logging.info("[live-ws] RAW msg #%d: %s", _ws_raw_msg_count, preview)
-
-                try:
-                    payload = json.loads(message)
-                except Exception:
-                    return
-
-                rows = payload if isinstance(payload, list) else [payload]
-
-                # Detect status/control messages (auth results, subscription
-                # confirmations, errors). These are dicts with "status" or "message"
-                # but without "ev". Log them so we can see auth/subscription failures.
-                data_rows = []
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    if "ev" in row:
-                        data_rows.append(row)
-                        continue
-                    # Status/control message
-                    status_val = row.get("status")
-                    message_val = row.get("message")
-                    action_val = row.get("action")
-                    with _lock:
-                        _live_ws_state["status_messages_total"] += 1
-                        _live_ws_state["last_status_message"] = row
-                    logging.info(
-                        "[live-ws] status message: status=%s action=%s message=%s",
-                        status_val, action_val, message_val,
-                    )
-
-                trade_count_this_msg = 0
-                agg_count_this_msg = 0
-                for row in data_rows:
-                    ev = row.get("ev")
-                    if ev in ("T",):
-                        tick = _normalise_ws_trade(row)
-                        if tick:
-                            _ingest_live_trade_tick(tick["symbol"], tick)
-                            trade_count_this_msg += 1
-                    elif ev in ("A", "AM"):
-                        bar = _normalise_ws_second_bar(row)
-                        if bar:
-                            _ingest_live_second_bar(bar["symbol"], bar)
-                            agg_count_this_msg += 1
-
-                with _lock:
-                    _live_ws_state["messages_total"] += 1
-                    _live_ws_state["trade_ticks_total"] += trade_count_this_msg
-                    _live_ws_state["agg_bars_total"] += agg_count_this_msg
-                    if trade_count_this_msg > 0:
-                        _live_ws_state["last_trade_at"] = now_iso
-                    if agg_count_this_msg > 0:
-                        _live_ws_state["last_agg_at"] = now_iso
-
-            def on_error(_ws, error):
-                _set_live_ws_state(connected=False, last_error=str(error))
-                logging.warning("[live-ws] error: %s", error)
-
-            def on_close(_ws, close_status_code, close_msg):
-                _set_live_ws_state(connected=False)
-                logging.warning("[live-ws] closed: code=%s msg=%s", close_status_code, close_msg)
-
-            ws_app = WebSocketApp(
-                MASSIVE_WS_URL,
-                header=ws_headers,
-                on_open=on_open,
-                on_message=on_message,
-                on_error=on_error,
-                on_close=on_close,
-            )
-            ws_app.run_forever(ping_interval=20, ping_timeout=10)
+            results = _fmp_get("/quote", params={"symbol": symbol})
+            if isinstance(results, list):
+                return results
         except Exception as e:
-            _set_live_ws_state(connected=False, last_error=str(e))
-            logging.warning("[live-ws] connect loop error: %s", e)
-        finally:
-            try:
-                if ws_app:
-                    ws_app.close()
-            except Exception:
-                pass
+            logging.warning("[fmp] Quote fetch failed for %s: %s", symbol, e)
+        return []
 
-        time.sleep(max(1, WS_RECONNECT_SECONDS))
-
-
-def _get_live_minute_points_snapshot(symbol):
-    """Return completed+current minute bars from websocket-derived data."""
-    points = list(_live_minute_bars.get(symbol, []))
-    bucket = _live_minute_bucket.get(symbol)
-    if bucket is not None:
-        points.append(_bucket_to_bar(bucket))
-    points.sort(key=lambda p: p.get("ts", 0))
-    return points
+    all_results = []
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(_fetch_one, sym) for sym in SYMBOLS]
+        for future in as_completed(futures):
+            all_results.extend(future.result())
+    return all_results
 
 
-def _merge_points_by_ts(primary_points, overlay_points):
-    """Merge two point lists by ts; overlay entries override primary on same ts."""
-    merged = {p.get("ts"): p for p in primary_points if p.get("ts") is not None}
-    for p in overlay_points:
-        ts = p.get("ts")
-        if ts is None:
-            continue
-        merged[ts] = p
-    out = list(merged.values())
-    out.sort(key=lambda p: p.get("ts", 0))
-    return out
+def _process_quotes(raw_list):
+    """Process a list of raw FMP quote dicts into _cache["quotes"]."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    quotes = {}
+    for raw in raw_list:
+        q = _normalise_fmp_quote(raw)
+        if q: quotes[q["symbol"]] = q
+    with _lock:
+        if quotes:
+            prev_quotes = dict(_cache.get("quotes") or {})
+            merged = {}
+            for sym in SYMBOLS:
+                if sym in quotes: merged[sym] = quotes[sym]
+                elif sym in prev_quotes: merged[sym] = prev_quotes[sym]
+            _cache["quotes"] = merged
+            _cache["last_updated"] = now_iso
+            _cache["error"] = None
+            logging.info("[quotes] Refreshed %d/%d symbols", len(quotes), len(SYMBOLS))
+        elif not _cache.get("quotes"):
+            _cache["error"] = "No quote rows returned from FMP"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Massive API — real data fetching
-# ─────────────────────────────────────────────────────────────────────────────
-def _get_trading_day():
-    """Return today's date in US/Eastern (market close timezone).
-
-    The grouped aggregates endpoint expects the date of the trading session.
-    We use the current US East date; if the market hasn't opened yet or
-    it's a weekend, the API returns empty and we fall back gracefully.
+def _fetch_fmp_daily_history(symbol, from_date, to_date):
+    """Fetch daily OHLCV history for a symbol from FMP /stable/historical-price-eod/full.
+    
+    Returns a flat list of bars. We filter to the date range client-side.
     """
-    import zoneinfo
     try:
-        et = datetime.now(zoneinfo.ZoneInfo("America/New_York"))
-    except Exception:
-        et = datetime.now(timezone.utc) - timedelta(hours=5)
-    return et.strftime("%Y-%m-%d")
-
-
-def _fetch_live_quotes(session):
-    """Fetch live stock quotes including extended/night sessions when available.
-
-    Primary source: snapshot endpoint (includes lastTrade + preMarket + afterHours).
-    Fallback source: grouped daily aggregates (regular-session/day bars).
-    """
-    # Primary: snapshot (captures extended session values when market is closed)
-    snapshot_url = f"{API_BASE}/v2/snapshot/locale/us/markets/stocks/tickers"
-    headers = {"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"}
-    try:
-        r = session.get(snapshot_url, headers=headers, timeout=20)
-        r.raise_for_status()
-        return {"source": "snapshot", "payload": r.json()}
-    except Exception as snapshot_err:
-        logging.warning("Snapshot endpoint failed, falling back to grouped: %s", snapshot_err)
-
-    # Fallback: grouped day bars
-    day = _get_trading_day()
-    grouped_url = f"{API_BASE}/v2/aggs/grouped/locale/us/market/stocks/{day}"
-    params = {"adjusted": "true", "limit": 5000}
-    r = session.get(grouped_url, headers=headers, params=params, timeout=20)
-    r.raise_for_status()
-    return {"source": "grouped", "payload": r.json()}
-
-
-def _bootstrap_all_tickers(session):
-    """Fetch full stock ticker universe once at startup via Massive REST.
-
-    Endpoint docs:
-      https://massive.com/docs/rest/stocks/tickers/all-tickers
-    """
-    global _ticker_universe, _ticker_universe_loaded_at
-
-    headers = {"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"}
-    next_url = f"{API_BASE}/v3/reference/tickers"
-    params = {"market": "stocks", "active": "true", "limit": 1000}
-
-    all_rows = []
-    page = 0
-    while next_url and page < TICKER_BOOTSTRAP_MAX_PAGES:
-        page += 1
-        logging.info("[bootstrap] fetching all-tickers page %d", page)
-        r = session.get(next_url, headers=headers, params=params if page == 1 else None, timeout=30)
-        r.raise_for_status()
-        payload = r.json() if r.content else {}
-
-        rows = payload.get("results", []) if isinstance(payload, dict) else []
-        all_rows.extend(rows)
-        logging.info("[bootstrap] page %d loaded (%d rows, total=%d)", page, len(rows), len(all_rows))
-
-        raw_next = payload.get("next_url") if isinstance(payload, dict) else None
-        if raw_next:
-            next_url = raw_next if raw_next.startswith("http") else urljoin(API_BASE, raw_next)
-        else:
-            next_url = None
-
-    _ticker_universe = all_rows
-    _ticker_universe_loaded_at = datetime.now(timezone.utc).isoformat()
-    logging.info("[bootstrap] all-tickers complete (%d rows)", len(_ticker_universe))
-
-
-def _normalise_daily_bar(raw):
-    """Map Massive aggregate bar fields to a stable shape used by frontend."""
-    if not isinstance(raw, dict):
-        return None
-    t_ms = raw.get("t")
-    if t_ms is None:
-        return None
-    ts = t_ms / 1000.0
-    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-    return {
-        "t": dt.isoformat(),
-        "ts": ts,
-        "o": raw.get("o"),
-        "h": raw.get("h"),
-        "l": raw.get("l"),
-        "c": raw.get("c"),
-        "v": int(raw.get("v") or 0),
-    }
-
-
-def _fetch_symbol_daily_history(session, symbol, from_date, to_date):
-    """Fetch full daily bars via Massive custom bars endpoint with pagination.
-
-    Docs:
-      https://massive.com/docs/rest/stocks/aggregates/custom-bars
-    """
-    headers = {"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"}
-    next_url = f"{API_BASE}/v2/aggs/ticker/{symbol}/range/1/day/{from_date}/{to_date}"
-    params = {"adjusted": "true", "sort": "asc", "limit": 50000}
-
-    rows = []
-    page = 0
-    while next_url and page < HISTORICAL_MAX_PAGES:
-        page += 1
-        r = session.get(next_url, headers=headers, params=params if page == 1 else None, timeout=40)
-        r.raise_for_status()
-        payload = r.json() if r.content else {}
-        batch = payload.get("results", []) if isinstance(payload, dict) else []
-        rows.extend(batch)
-
-        raw_next = payload.get("next_url") if isinstance(payload, dict) else None
-        if raw_next:
-            next_url = raw_next if raw_next.startswith("http") else urljoin(API_BASE, raw_next)
-        else:
-            next_url = None
-
-    bars = []
-    for row in rows:
-        b = _normalise_daily_bar(row)
-        if b and b.get("c") is not None:
-            bars.append(b)
-    bars.sort(key=lambda p: p.get("ts", 0))
-    return bars
+        results = _fmp_get("/historical-price-eod/full", params={"symbol": symbol})
+        if not isinstance(results, list): return []
+        bars = []
+        for raw in results:
+            b = _normalise_fmp_daily_bar(raw)
+            if b and b.get("ts"):
+                ts = b["ts"]
+                from_ts = datetime.strptime(from_date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() if from_date else 0
+                to_ts = datetime.strptime(to_date, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() if to_date else float('inf')
+                if from_ts <= ts <= to_ts:
+                    bars.append(b)
+        bars.sort(key=lambda p: p.get("ts", 0))
+        return bars
+    except Exception as e:
+        logging.warning("[fmp] History fetch failed for %s: %s", symbol, e)
+        return []
 
 
 def _bootstrap_historical_daily_bars(session):
-    """Load all available daily bars at server startup (1-day precision)."""
+    """Load historical daily bars for all symbols at startup.
+    
+    Note: FMP free plan may return 403 for historical data.
+    The app works fine without it — live quotes still function.
+    """
     global _historical_loaded_at, _historical_error, _historical_loading
-
-    end_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     _historical_loading = True
     _historical_error = None
     errors = []
-
     for symbol in SYMBOLS:
         try:
-            logging.info("[bootstrap] fetching daily history for %s", symbol)
-            bars = _fetch_symbol_daily_history(session, symbol, HISTORICAL_START_DATE, end_date)
+            bars = _fetch_fmp_daily_history(symbol, HISTORICAL_START_DATE, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
             with _lock:
                 _daily_bars_cache[symbol] = bars
-            logging.info("[bootstrap] %s daily bars loaded: %d", symbol, len(bars))
+            logging.info("[bootstrap] %s daily bars: %d", symbol, len(bars))
+        except requests.exceptions.HTTPError as http_err:
+            if http_err.response.status_code == 403:
+                msg = f"{symbol}: Historical data not available (403) - requires upgraded FMP plan"
+                errors.append(msg)
+                if len(errors) == 1:
+                    logging.warning("[bootstrap] %s", msg)
+                    logging.info("[bootstrap] Skipping remaining historical fetches. Chart will use live trend data only.")
+                    break  # All will fail, skip the rest
+            else:
+                errors.append(f"{symbol}: {http_err}")
         except Exception as e:
             errors.append(f"{symbol}: {e}")
-            logging.warning("[bootstrap] %s daily history failed: %s", symbol, e)
-
     _historical_loaded_at = datetime.now(timezone.utc).isoformat()
     _historical_loading = False
     _historical_error = "; ".join(errors[:5]) if errors else None
-
-
-def _resolve_range_start(range_key, now_utc=None):
-    now_utc = now_utc or datetime.now(timezone.utc)
-    rk = (range_key or "1M").upper()
-    start_of_year = datetime(now_utc.year, 1, 1, tzinfo=timezone.utc)
-    if rk == "1D":
-        return now_utc - timedelta(days=1)
-    if rk == "1W":
-        return now_utc - timedelta(days=7)
-    if rk == "1M":
-        return now_utc - timedelta(days=30)
-    if rk == "1Y":
-        return now_utc - timedelta(days=365)
-    if rk == "5Y":
-        return now_utc - timedelta(days=365 * 5)
-    if rk == "YTD":
-        return start_of_year
-    return now_utc - timedelta(days=30)
-
-
-def _resolve_trading_day_count(range_key):
-    """Return fixed trading-day count for ranges that should use bar counts.
-
-    1W and 1M are intentionally based on trading sessions (daily bars), not
-    calendar-day subtraction.
-    """
-    rk = (range_key or "").upper()
-    if rk == "1W":
-        return 7
-    if rk == "1M":
-        return 31
-    return None
-
-
-def _parse_date_bound_to_ts(raw_value, end_of_day=False):
-    """Parse query date/datetime into epoch seconds.
-
-    Supports:
-      - YYYY-MM-DD
-      - ISO datetime (with or without trailing Z)
-    """
-    if not raw_value:
-        return None
-
-    v = str(raw_value).strip()
-    if not v:
-        return None
-
-    # Date-only: treat as UTC day boundary
-    if len(v) == 10 and v[4] == "-" and v[7] == "-":
-        dt = datetime.fromisoformat(v).replace(tzinfo=timezone.utc)
-        if end_of_day:
-            dt = dt + timedelta(days=1) - timedelta(microseconds=1)
-        return dt.timestamp()
-
-    iso = v.replace("Z", "+00:00")
-    dt = datetime.fromisoformat(iso)
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
-
-
-def _ts_to_ymd(ts):
-    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%d")
-
-
-def _fetch_symbol_aggregates(session, symbol, multiplier, timespan, from_date, to_date, max_pages=200):
-    """Fetch aggregate bars for arbitrary precision from Massive API."""
-    headers = {"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"}
-    next_url = f"{API_BASE}/v2/aggs/ticker/{symbol}/range/{multiplier}/{timespan}/{from_date}/{to_date}"
-    params = {"adjusted": "true", "sort": "asc", "limit": 50000}
-
-    rows = []
-    page = 0
-    while next_url and page < max_pages:
-        page += 1
-        r = session.get(next_url, headers=headers, params=params if page == 1 else None, timeout=40)
-        r.raise_for_status()
-        payload = r.json() if r.content else {}
-        batch = payload.get("results", []) if isinstance(payload, dict) else []
-        rows.extend(batch)
-
-        raw_next = payload.get("next_url") if isinstance(payload, dict) else None
-        if raw_next:
-            next_url = raw_next if raw_next.startswith("http") else urljoin(API_BASE, raw_next)
-        else:
-            next_url = None
-
-    bars = []
-    for row in rows:
-        b = _normalise_daily_bar(row)
-        if b and b.get("c") is not None:
-            bars.append(b)
-    bars.sort(key=lambda p: p.get("ts", 0))
-    return bars
-
-
-def _ws_is_healthy():
-    """Return True if the websocket stream appears to be delivering data.
-
-    Healthy = connected AND received data rows (trades or aggs) within the
-    last 60 seconds.
-    """
-    with _lock:
-        if not _live_ws_state.get("connected"):
-            return False
-        last_data_at = _live_ws_state.get("last_trade_at") or _live_ws_state.get("last_agg_at")
-        if not last_data_at:
-            return False
-        try:
-            last_dt = datetime.fromisoformat(last_data_at)
-        except Exception:
-            return False
-        age = (datetime.now(timezone.utc) - last_dt).total_seconds()
-        return age <= 60.0
-
-
-def _fetch_latest_second_aggregate(session, symbol, day_ymd):
-    """Fetch only the latest 1-second aggregate bar for a symbol on a given day."""
-    headers = {"Authorization": f"Bearer {API_KEY}", "Accept": "application/json"}
-    url = f"{API_BASE}/v2/aggs/ticker/{symbol}/range/1/second/{day_ymd}/{day_ymd}"
-    params = {"adjusted": "true", "sort": "desc", "limit": 1}
-
-    r = session.get(url, headers=headers, params=params, timeout=20)
-    r.raise_for_status()
-    payload = r.json() if r.content else {}
-    rows = payload.get("results", []) if isinstance(payload, dict) else []
-
-    bars = []
-    for row in rows:
-        b = _normalise_daily_bar(row)
-        if b and b.get("c") is not None:
-            bars.append(b)
-
-    if not bars:
-        return None
-    bars.sort(key=lambda p: p.get("ts", 0))
-    return bars[-1]
-
-
-def _poll_live_quotes_via_second_aggregates(session):
-    """Poll latest second aggregate per tracked symbol and update live cache."""
-    day_ymd = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    updated = 0
-    errors = 0
-
-    for symbol in SYMBOLS:
-        try:
-            latest = _fetch_latest_second_aggregate(session, symbol, day_ymd)
-            if latest is None:
-                continue
-            latest["symbol"] = symbol
-            _ingest_live_second_bar(symbol, latest)
-            updated += 1
-        except Exception as e:
-            errors += 1
-            logging.warning("[live-rest] latest second fetch failed for %s: %s", symbol, e)
-
-    if updated > 0:
-        _cache["error"] = None
-    elif errors > 0:
-        _cache["error"] = "Live second aggregate polling failed for all symbols"
-
-    return updated, errors
-
-
-def _normalise_grouped(raw):
-    """Map a Massive/Polygon grouped bar to our internal quote structure.
-
-    Input fields (Polygon format):
-      T = ticker, o = open, c = close (= current price),
-      h = high, l = low, v = volume, t = timestamp (ms)
-    """
-    if not raw:
-        return None
-    g = raw.get
-    symbol = (g("T") or g("ticker") or "").upper()
-    if symbol not in SYMBOL_SET:
-        return None
-    info = SYMBOL_INFO[symbol]
-    close = g("c") or g("close")
-    open_ = g("o") or g("open")
-    if close is None:
-        return None
-    change = round(close - open_, 2) if open_ else 0.0
-    change_pct = round((change / open_) * 100, 2) if open_ else 0.0
-    return {
-        "symbol": symbol,
-        "name": info["name"],
-        "sector": info["sector"],
-        "price": close,
-        "change": change,
-        "changePercent": change_pct,
-        "dayLow": g("l") or g("low"),
-        "dayHigh": g("h") or g("high"),
-        "volume": int(g("v") or g("volume") or 0),
-        "previousClose": open_,
-        "marketCap": None,
-    }
-
-
-def _normalise_snapshot(raw):
-    """Map snapshot payload (including extended session fields) to quote format."""
-    if not raw:
-        return None
-
-    symbol = (raw.get("ticker") or raw.get("symbol") or "").upper()
-    if symbol not in SYMBOL_SET:
-        return None
-
-    info = SYMBOL_INFO[symbol]
-    day = raw.get("day") or {}
-    prev_day = raw.get("prevDay") or raw.get("prev_day") or {}
-    last_trade = raw.get("lastTrade") or raw.get("last_trade") or {}
-    pre = raw.get("preMarket") or raw.get("pre_market") or {}
-    after = raw.get("afterHours") or raw.get("after_hours") or {}
-
-    def _pick_price(*vals):
-        for v in vals:
-            if v is not None:
-                return v
-        return None
-
-    # Prefer latest deal/trade first so frontend table reflects truly updating
-    # trade prints. Extended-session prices are fallback only.
-    price = _pick_price(
-        last_trade.get("p"),
-        last_trade.get("price"),
-        day.get("c"),
-        day.get("close"),
-        after.get("price"),
-        pre.get("price"),
-    )
-    prev_close = _pick_price(prev_day.get("c"), prev_day.get("close"))
-    if price is None:
-        return None
-
-    change = round(price - prev_close, 2) if prev_close else 0.0
-    change_pct = round((change / prev_close) * 100, 2) if prev_close else 0.0
-    return {
-        "symbol": symbol,
-        "name": info["name"],
-        "sector": info["sector"],
-        "price": price,
-        "change": change,
-        "changePercent": change_pct,
-        "dayLow": day.get("l") or day.get("low"),
-        "dayHigh": day.get("h") or day.get("high"),
-        "volume": int(day.get("v") or day.get("volume") or 0),
-        "previousClose": prev_close,
-        "marketCap": raw.get("marketCap") or raw.get("market_cap"),
-    }
-
-
-def _process_live_quotes(data):
-    """Store live quote results into _cache.
-
-    The grouped endpoint may not return data on weekends/holidays or
-    before market open. In that case, keep the previous cache.
-    """
-    now = datetime.now(timezone.utc)
-    now_iso = now.isoformat()
-
-    source = "unknown"
-    payload = data
-    if isinstance(data, dict) and "payload" in data:
-        source = data.get("source", "unknown")
-        payload = data.get("payload")
-
-    results = []
-    if isinstance(payload, dict):
-        # snapshot API
-        if isinstance(payload.get("tickers"), list):
-            results = payload.get("tickers", [])
-        # grouped API
-        elif isinstance(payload.get("results"), list):
-            results = payload.get("results", [])
-    elif isinstance(payload, list):
-        results = payload
-
-    if not results:
-        # No data (weekend / holiday / pre-market) — don't overwrite cache
-        _cache["error"] = f"No {source} quote rows returned"
-        logging.info("%s endpoint returned no results — keeping cached quotes", source)
-        return
-
-    quotes = {}
-    for raw in results:
-        q = _normalise_snapshot(raw) if source == "snapshot" else _normalise_grouped(raw)
-        if q:
-            quotes[q["symbol"]] = q
-
-    if quotes:
-        # Keep previously-known rows for symbols not present in the latest payload
-        # so the left table remains stable and does not blank out intermittently.
-        with _lock:
-            prev_quotes = dict(_cache.get("quotes") or {})
-            merged_quotes = {}
-            for sym in SYMBOLS:
-                if sym in quotes:
-                    merged_quotes[sym] = quotes[sym]
-                elif sym in prev_quotes:
-                    merged_quotes[sym] = prev_quotes[sym]
-            _cache["quotes"] = merged_quotes
-            _cache["last_updated"] = now_iso
-            _cache["error"] = None
-        logging.info("Processed %d live quotes", len(quotes))
-    else:
-        logging.info("No matching symbols in grouped results")
+    if _historical_error:
+        logging.warning("[bootstrap] Historical data unavailable. Live quotes will still work.")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Trend recording & persistence
+# Trend Recording & Persistence
 # ─────────────────────────────────────────────────────────────────────────────
 def _record_trend():
-    """Snapshot current prices into the 30-second trend buffers.
-
-    For live mode, we add a small realistic perturbation around the real
-    close price so the trend chart animates between fetches (since the
-    grouped endpoint only updates once per day).
-    """
     now = datetime.now(timezone.utc)
     ts = now.timestamp()
     with _lock:
         for sym, q in _cache["quotes"].items():
             price = q.get("price")
-            volume = q.get("volume")
-            if price is None:
-                continue
-            # Add a tiny ±0.1% jitter so the chart shows movement
-            jitter = price * random.gauss(0, 0.001)
+            if price is None: continue
+            jitter = price * random.gauss(0, 0.0005)
             trend_price = round(price + jitter, 2)
-            point = {"t": now.isoformat(), "ts": ts, "price": trend_price,
-                     "volume": volume if volume is not None else 0}
+            point = {"t": now.isoformat(), "ts": ts, "price": trend_price, "volume": q.get("volume") or 0}
             buf = _trend.setdefault(sym, [])
             buf.append(point)
-            # Cap memory
             if len(buf) > MAX_TREND_POINTS:
                 _trend[sym] = buf[-MAX_TREND_POINTS:]
 
 
 def _persist_history():
-    """Save current trend data to a dated local JSON file."""
     try:
         os.makedirs(HISTORY_DIR, exist_ok=True)
         day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         filepath = os.path.join(HISTORY_DIR, f"{day_str}.json")
-
-        # Merge with existing file for this day
         existing = {}
         if os.path.exists(filepath):
             try:
-                with open(filepath, "r") as f:
-                    existing = json.load(f)
+                with open(filepath, "r") as f: existing = json.load(f)
             except Exception:
                 existing = {}
-
         with _lock:
             for sym, points in _trend.items():
-                if not points:
-                    continue
+                if not points: continue
                 prev = existing.get(sym, [])
-                # Merge & deduplicate by timestamp
                 seen = {p["ts"] for p in prev}
                 merged = prev + [p for p in points if p["ts"] not in seen]
                 merged.sort(key=lambda p: p["ts"])
                 existing[sym] = merged
-
         with open(filepath, "w") as f:
             json.dump(existing, f)
-        logging.info("Persisted 30-minute history to %s", filepath)
+        logging.info("Persisted history to %s", filepath)
     except Exception as e:
         logging.error("Failed to persist history: %s", e)
 
 
 def _load_today_history():
-    """Load today's persisted history into memory on startup (resume)."""
     day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     filepath = os.path.join(HISTORY_DIR, f"{day_str}.json")
-    if not os.path.exists(filepath):
-        return
+    if not os.path.exists(filepath): return
     try:
         with open(filepath, "r") as f:
             data = json.load(f)
@@ -1161,64 +456,96 @@ def _load_today_history():
         logging.warning("Could not load history: %s", e)
 
 
+def _record_balance_snapshots():
+    global _last_balance_snapshot_at
+    now_utc = datetime.now(timezone.utc)
+    if _last_balance_snapshot_at is not None:
+        if (now_utc - _last_balance_snapshot_at).total_seconds() < BALANCE_SNAPSHOT_INTERVAL:
+            return
+    _last_balance_snapshot_at = now_utc
+    try:
+        with app.app_context():
+            users = User.query.all()
+            for user in users:
+                positions = Position.query.filter_by(user_id=user.id).all()
+                portfolio_value = 0.0
+                for p in positions:
+                    quote = _cache.get("quotes", {}).get(p.symbol, {})
+                    portfolio_value += (quote.get("price") or 0) * p.quantity
+                total_value = user.cash_balance + portfolio_value
+                snap = BalanceSnapshot(
+                    user_id=user.id, cash_balance=user.cash_balance,
+                    portfolio_value=portfolio_value, total_value=total_value,
+                )
+                db.session.add(snap)
+            db.session.commit()
+    except Exception as e:
+        logging.warning("[balance] Failed: %s", e)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# Background fetcher thread
+# Background Fetcher
 # ─────────────────────────────────────────────────────────────────────────────
 def _background_fetcher():
     global _last_persist, _historical_error
-    logging.info(
-        "Background fetcher started (REST second-live + historical worker, live_poll=%ss, trend=%ss)",
-        LIVE_POLL_INTERVAL,
-        REFRESH_INTERVAL,
-    )
-
+    logging.info("[fetcher] Started (refresh=%ss, live_poll=%ss)", REFRESH_INTERVAL, LIVE_POLL_INTERVAL)
     _load_today_history()
-    session = requests.Session()
 
+    # Bootstrap historical daily bars
+    session = requests.Session()
     try:
         _bootstrap_historical_daily_bars(session)
     except Exception as e:
         _historical_error = str(e)
-        logging.warning("[bootstrap] daily history fetch failed: %s", e)
+
+    # Initial quotes fetch
+    try:
+        raw = _fetch_fmp_quotes()
+        _process_quotes(raw)
+        logging.info("[fetcher] Initial quotes loaded")
+    except Exception as e:
+        logging.warning("[fetcher] Initial quotes failed: %s", e)
 
     cycle = 0
     last_trend_at = 0.0
-    last_ws_log_at = 0.0
+    last_refresh_at = 0.0
     while True:
         now_utc = datetime.now(timezone.utc)
-
-        # If websocket is healthy, skip REST polling and only do trend/persist work.
-        ws_ok = _ws_is_healthy()
-        if ws_ok:
-            # Log WS health periodically (every ~30s) instead of every cycle
-            now_mono_log = time.monotonic()
-            if now_mono_log - last_ws_log_at >= 30.0:
-                with _lock:
-                    trades = _live_ws_state.get("trade_ticks_total", 0)
-                    aggs = _live_ws_state.get("agg_bars_total", 0)
-                    last_trade = _live_ws_state.get("last_trade_at")
-                logging.info(
-                    "[fetch cycle %d] WS healthy — skipping REST poll (total trades=%d aggs=%d last_trade=%s)",
-                    cycle + 1, trades, aggs, last_trade,
-                )
-                last_ws_log_at = now_mono_log
-        else:
-            updated, errors = _poll_live_quotes_via_second_aggregates(session)
-            with _lock:
-                ws_connected = _live_ws_state.get("connected")
-                ws_error = _live_ws_state.get("last_error")
-            logging.info(
-                "[fetch cycle %d] REST poll updated=%d errors=%d (ws_connected=%s ws_error=%s)",
-                cycle + 1, updated, errors, ws_connected, ws_error,
-            )
-
-        # ── Record trend point ────────────────────────────────
         now_mono = time.monotonic()
+
+        # Refresh quotes periodically
+        if (now_mono - last_refresh_at) >= max(1.0, float(REFRESH_INTERVAL)):
+            last_refresh_at = now_mono
+            try:
+                raw = _fetch_fmp_quotes()
+                _process_quotes(raw)
+                # Process trading orders with latest prices
+                with _lock:
+                    quotes_snapshot = dict(_cache.get("quotes", {}))
+                tick_ts = datetime.now(timezone.utc).timestamp()
+                for sym, q in quotes_snapshot.items():
+                    price = q.get("price")
+                    if price is not None:
+                        try:
+                            with app.app_context():
+                                trading_engine.process_tick(
+                                    sym, price, tick_ts,
+                                    volume=q.get("volume") or 0,
+                                    day_low=q.get("dayLow"),
+                                    day_high=q.get("dayHigh"),
+                                )
+                        except Exception as tick_err:
+                            logging.debug("[fetcher] process_tick error for %s: %s", sym, tick_err)
+            except Exception as e:
+                logging.warning("[fetcher] Quote refresh error: %s", e)
+
+        # Record trend data
         if (now_mono - last_trend_at) >= max(1.0, float(REFRESH_INTERVAL)):
             _record_trend()
             last_trend_at = now_mono
 
-        # ── Persist every PERSIST_INTERVAL ────────────────────
+        _record_balance_snapshots()
+
         if _last_persist is None:
             _last_persist = now_utc
         elif (now_utc - _last_persist).total_seconds() >= PERSIST_INTERVAL:
@@ -1230,8 +557,49 @@ def _background_fetcher():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Flask routes
+# Flask Routes
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _resolve_range_start(range_key, now_utc=None):
+    now_utc = now_utc or datetime.now(timezone.utc)
+    rk = (range_key or "1M").upper()
+    start_of_year = datetime(now_utc.year, 1, 1, tzinfo=timezone.utc)
+    if rk == "1D": return now_utc - timedelta(days=1)
+    if rk == "1W": return now_utc - timedelta(days=7)
+    if rk == "1M": return now_utc - timedelta(days=30)
+    if rk == "1Y": return now_utc - timedelta(days=365)
+    if rk == "5Y": return now_utc - timedelta(days=365 * 5)
+    if rk == "YTD": return start_of_year
+    return now_utc - timedelta(days=30)
+
+
+def _resolve_trading_day_count(range_key):
+    rk = (range_key or "").upper()
+    if rk == "1W": return 7
+    if rk == "1M": return 31
+    return None
+
+
+def _parse_date_bound_to_ts(raw_value, end_of_day=False):
+    if not raw_value: return None
+    v = str(raw_value).strip()
+    if not v: return None
+    if len(v) == 10 and v[4] == "-" and v[7] == "-":
+        dt = datetime.fromisoformat(v).replace(tzinfo=timezone.utc)
+        if end_of_day:
+            dt = dt + timedelta(days=1) - timedelta(microseconds=1)
+        return dt.timestamp()
+    iso = v.replace("Z", "+00:00")
+    dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _ts_to_ymd(ts):
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -1241,208 +609,111 @@ def index():
 def api_health():
     with _lock:
         return jsonify({
-            "status": "ok",
-            "mode": _cache["mode"],
-            "stocks_count": len(STOCKS),
-            "last_updated": _cache["last_updated"],
-            "error": _cache["error"],
-            "historical_loaded_at": _historical_loaded_at,
-            "historical_error": _historical_error,
+            "status": "ok", "mode": _cache["mode"], "stocks_count": len(STOCKS),
+            "last_updated": _cache["last_updated"], "error": _cache["error"],
+            "historical_loaded_at": _historical_loaded_at, "historical_error": _historical_error,
             "historical_loading": _historical_loading,
-            "live_ws": dict(_live_ws_state),
         })
 
 
 @app.route("/api/stocks")
 def api_stocks():
-    """Return static metadata about tracked stocks."""
     return jsonify({"stocks": STOCKS})
 
 
 @app.route("/api/data")
 def api_data():
-    """Return all current quotes for the table view."""
     with _lock:
         quotes = dict(_cache["quotes"])
-        live_second_buffer = {
-            sym: [dict(p) for p in _live_second_bars.get(sym, [])]
-            for sym in SYMBOLS
-        }
-        live_trade_buffer = {
-            sym: [dict(p) for p in _live_trade_ticks.get(sym, [])]
-            for sym in SYMBOLS
-        }
         return jsonify({
-            "mode": _cache["mode"],
-            "last_updated": _cache["last_updated"],
-            "error": _cache["error"],
-            "quotes": quotes,
-            "live_buffer_seconds": LIVE_BUFFER_SECONDS,
-            "live_second_buffer": live_second_buffer,
-            "live_trade_buffer": live_trade_buffer,
-            "stocks": STOCKS,
+            "mode": _cache["mode"], "last_updated": _cache["last_updated"],
+            "error": _cache["error"], "quotes": quotes, "stocks": STOCKS,
+            "live_trade_buffer": {}, "live_second_buffer": {},
+            "live_buffer_seconds": 0,
             "historical_loaded_at": _historical_loaded_at,
-            "historical_error": _historical_error,
-            "historical_loading": _historical_loading,
+            "historical_error": _historical_error, "historical_loading": _historical_loading,
         })
 
 
 @app.route("/api/trend/<symbol>")
 def api_trend(symbol):
-    """Return server-cached daily bars for selected range.
-
-    Frontend calls this only when user selects a stock/range, so we avoid
-    sending large payloads unless requested.
-    """
     symbol = symbol.strip().upper()
     if symbol not in SYMBOL_INFO:
         return jsonify({"error": f"Unknown symbol: {symbol}"}), 404
-
     range_key = (request.args.get("range") or "1M").upper()
-    valid_ranges = {"1D", "1W", "1M", "1Y", "5Y", "YTD"}
-    if range_key not in valid_ranges:
+    if range_key not in ("1D", "1W", "1M", "1Y", "5Y", "YTD"):
         return jsonify({"error": f"Invalid range: {range_key}"}), 400
-
     precision = (request.args.get("precision") or "day").lower()
-    valid_precisions = {"second", "minute", "hour", "day"}
-    if precision not in valid_precisions:
+    if precision not in ("second", "minute", "hour", "day"):
         return jsonify({"error": f"Invalid precision: {precision}"}), 400
 
     with _lock:
         all_points = list(_daily_bars_cache.get(symbol, []))
-        live_second_points = list(_live_second_bars.get(symbol, []))
-        live_minute_points = _get_live_minute_points_snapshot(symbol)
 
     valid_points = [p for p in all_points if p.get("ts") is not None]
     valid_points.sort(key=lambda p: p.get("ts", 0))
 
-    from_raw = request.args.get("from")
-    to_raw = request.args.get("to")
+    from_raw, to_raw = request.args.get("from"), request.args.get("to")
     try:
         from_ts = _parse_date_bound_to_ts(from_raw, end_of_day=False)
         to_ts = _parse_date_bound_to_ts(to_raw, end_of_day=True)
     except Exception:
-        return jsonify({"error": "Invalid from/to date format. Use YYYY-MM-DD or ISO datetime."}), 400
+        return jsonify({"error": "Invalid from/to date format."}), 400
 
     now_ts = datetime.now(timezone.utc).timestamp()
     if from_ts is None or to_ts is None:
         start_dt = _resolve_range_start(range_key)
-        start_ts_default = start_dt.timestamp()
-        from_ts = from_ts if from_ts is not None else start_ts_default
-        to_ts = to_ts if to_ts is not None else now_ts
-
-    if precision == "second":
-        # Today only, second precision (served from rolling live websocket buffer)
-        now_dt = datetime.now(timezone.utc)
-        day_start = datetime(now_dt.year, now_dt.month, now_dt.day, tzinfo=timezone.utc).timestamp()
-        from_ts = max(from_ts, day_start)
-        to_ts = min(to_ts, now_ts)
-    elif precision == "minute":
-        # Last 7 days max, minute precision
-        seven_days_ago = now_ts - (7 * 24 * 60 * 60)
-        from_ts = max(from_ts, seven_days_ago)
-        to_ts = min(to_ts, now_ts)
-
-    if to_ts < from_ts:
-        return jsonify({"error": "Invalid bounds: 'to' must be greater than or equal to 'from'."}), 400
-
-    warning = None
+        from_ts = from_ts or start_dt.timestamp()
+        to_ts = to_ts or now_ts
 
     if precision == "day":
         points = [p for p in valid_points if from_ts <= p.get("ts", 0) <= to_ts]
-
-        trading_day_count = _resolve_trading_day_count(range_key)
-        if trading_day_count is not None:
-            points = points[-trading_day_count:]
-    elif precision == "second":
-        # Prefer websocket-backed second buffer to avoid chart blanking on transient
-        # REST failures. Fall back to latest REST second, then to minute overlay.
-        points = [p for p in live_second_points if from_ts <= p.get("ts", 0) <= to_ts]
-
-        if not points:
-            session = requests.Session()
-            day_ymd = _ts_to_ymd(now_ts)
-            latest = None
-            try:
-                latest = _fetch_latest_second_aggregate(session, symbol, day_ymd)
-            except Exception as e:
-                logging.warning("Latest second aggregate fetch failed for %s: %s", symbol, e)
-
-            if latest is not None:
-                points = [latest]
-                ts_val = latest.get("ts")
-                if ts_val is not None:
-                    from_ts = float(ts_val)
-                    to_ts = float(ts_val)
-            else:
-                minute_fallback = [p for p in live_minute_points if from_ts <= p.get("ts", 0) <= to_ts]
-                if minute_fallback:
-                    points = minute_fallback
-                    warning = "Live second data temporarily unavailable; showing minute bars."
-                else:
-                    warning = "Live second data temporarily unavailable; keeping prior chart data on client."
+        cnt = _resolve_trading_day_count(range_key)
+        if cnt is not None:
+            points = points[-cnt:]
+    elif precision in ("minute", "hour"):
+        # FMP doesn't provide free minute/hour data; fall back to daily for now
+        points = [p for p in valid_points if from_ts <= p.get("ts", 0) <= to_ts]
+        cnt = _resolve_trading_day_count(range_key)
+        if cnt is not None:
+            points = points[-cnt:]
     else:
-        precision_map = {
-            "minute": (1, "minute"),
-            "hour": (1, "hour"),
-        }
-        multiplier, timespan = precision_map[precision]
-        from_date = _ts_to_ymd(from_ts)
-        to_date = _ts_to_ymd(to_ts)
-
-        session = requests.Session()
-        try:
-            points = _fetch_symbol_aggregates(
-                session=session,
-                symbol=symbol,
-                multiplier=multiplier,
-                timespan=timespan,
-                from_date=from_date,
-                to_date=to_date,
-            )
-        except Exception as e:
-            return jsonify({"error": f"Failed to fetch {precision} bars: {e}"}), 502
-
-        points = [p for p in points if from_ts <= p.get("ts", 0) <= to_ts]
-
-        if precision == "minute":
-            # Merge new websocket-derived minute candles so minute view includes latest data.
-            live_overlay = [p for p in live_minute_points if from_ts <= p.get("ts", 0) <= to_ts]
-            points = _merge_points_by_ts(points, live_overlay)
+        points = []
 
     return jsonify({
-        "symbol": symbol,
-        "name": SYMBOL_INFO[symbol]["name"],
-        "interval": "1d" if precision == "day" else precision,
-        "precision": precision,
-        "range": range_key,
-        "history_scope": "server_cached_daily" if precision == "day" else "rest_plus_live_overlay",
-        "from": _ts_to_ymd(from_ts),
-        "to": _ts_to_ymd(to_ts),
+        "symbol": symbol, "name": SYMBOL_INFO[symbol]["name"],
+        "interval": "1d", "precision": precision, "range": range_key,
+        "from": _ts_to_ymd(from_ts), "to": _ts_to_ymd(to_ts),
         "total_cached_points": len(all_points),
-        "live_second_buffer_points": len(live_second_points),
-        "live_minute_buffer_points": len(live_minute_points),
-        "historical_loading": _historical_loading,
+        "points": points, "historical_loading": _historical_loading,
         "historical_error": _historical_error,
-        "warning": warning,
-        "points": points,
     })
+
+
+@app.route("/api/recent-trades")
+def api_recent_trades():
+    """Return recent market prints (time & sales tape) for the Live Trades feed.
+
+    This shows current market activity generated from live price ticks —
+    NOT database orders. It represents simulated real trades happening
+    in the market across all tracked symbols.
+    """
+    limit = min(max(int(request.args.get("limit", 30)), 1), 100)
+    trades = trading_engine.get_recent_trades(limit=limit)
+    return jsonify({"trades": trades, "count": len(trades)})
 
 
 @app.route("/api/history")
 def api_history():
-    """List available history files (by date)."""
     try:
         files = os.listdir(HISTORY_DIR)
-        days = sorted(f.replace(".json", "") for f in files if f.endswith(".json"))
-        return jsonify({"days": days})
+        return jsonify({"days": sorted(f.replace(".json", "") for f in files if f.endswith(".json"))})
     except FileNotFoundError:
         return jsonify({"days": []})
 
 
 @app.route("/api/history/<day>")
 def api_history_day(day):
-    """Return persisted history for a specific date."""
     filepath = os.path.join(HISTORY_DIR, f"{day}.json")
     if not os.path.exists(filepath):
         return jsonify({"error": f"No history for {day}"}), 404
@@ -1454,9 +725,7 @@ def api_history_day(day):
         return jsonify({"error": str(e)}), 500
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Auth & User Routes
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Auth ──
 @app.route("/register", methods=["GET", "POST"])
 def register_page():
     if request.method == "POST":
@@ -1467,7 +736,7 @@ def register_page():
         success, result = register_user(username, email, password)
         if success:
             session["user_id"] = result.id
-            flash("Registration successful! Welcome.")
+            flash("Registration successful!")
             return redirect(url_for("profile_page"))
         flash(result)
     return render_template("register.html")
@@ -1476,10 +745,7 @@ def register_page():
 @app.route("/login", methods=["GET", "POST"])
 def login_page():
     if request.method == "POST":
-        data = request.form
-        username_or_email = data.get("username", "").strip()
-        password = data.get("password", "")
-        user = authenticate_user(username_or_email, password)
+        user = authenticate_user(request.form.get("username", "").strip(), request.form.get("password", ""))
         if user:
             session["user_id"] = user.id
             return redirect(url_for("profile_page"))
@@ -1499,15 +765,10 @@ def profile_page():
     return render_template("profile.html", user=request.current_user)
 
 
-# ── Auth API endpoints (JSON) ────────────────────────────────────────────────
 @app.route("/api/auth/register", methods=["POST"])
 def api_register():
     data = request.get_json() or {}
-    success, result = register_user(
-        data.get("username", "").strip(),
-        data.get("email", "").strip(),
-        data.get("password", ""),
-    )
+    success, result = register_user(data.get("username", "").strip(), data.get("email", "").strip(), data.get("password", ""))
     if success:
         session["user_id"] = result.id
         return jsonify({"success": True, "user": result.to_dict()})
@@ -1545,9 +806,7 @@ def api_regenerate_key():
     return jsonify({"success": True, "api_key": request.current_user.api_key})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Trading Routes
-# ─────────────────────────────────────────────────────────────────────────────
+# ── Trading ──
 @app.route("/trading")
 @login_required
 def trading_page():
@@ -1562,13 +821,8 @@ def api_create_order():
     side = data.get("side", "")
     order_type = data.get("order_type", "")
     quantity = int(data.get("quantity", 0))
-    limit_price = data.get("limit_price")
-    if limit_price:
-        limit_price = float(limit_price)
-
-    success, result = trading_engine.create_order(
-        request.current_user.id, symbol, side, order_type, quantity, limit_price
-    )
+    limit_price = float(data["limit_price"]) if data.get("limit_price") else None
+    success, result = trading_engine.create_order(request.current_user.id, symbol, side, order_type, quantity, limit_price)
     if success:
         return jsonify({"success": True, "order": result.to_dict()})
     return jsonify({"success": False, "error": result}), 400
@@ -1590,15 +844,13 @@ def api_get_orders():
     query = Order.query.filter_by(user_id=request.current_user.id)
     if status_filter:
         query = query.filter(Order.status.in_(status_filter.split(",")))
-    orders = query.order_by(Order.created_at.desc()).limit(100).all()
-    return jsonify({"orders": [o.to_dict() for o in orders]})
+    return jsonify({"orders": [o.to_dict() for o in query.order_by(Order.created_at.desc()).limit(100).all()]})
 
 
 @app.route("/api/trading/positions")
 @login_required_json
 def api_get_positions():
     positions = Position.query.filter_by(user_id=request.current_user.id).all()
-    # Attach current price from cache
     result = []
     for p in positions:
         d = p.to_dict()
@@ -1613,8 +865,7 @@ def api_get_positions():
 @app.route("/api/trading/transactions")
 @login_required_json
 def api_get_transactions():
-    txns = Transaction.query.filter_by(user_id=request.current_user.id) \
-        .order_by(Transaction.created_at.desc()).limit(100).all()
+    txns = Transaction.query.filter_by(user_id=request.current_user.id).order_by(Transaction.created_at.desc()).limit(100).all()
     return jsonify({"transactions": [t.to_dict() for t in txns]})
 
 
@@ -1623,14 +874,11 @@ def api_get_transactions():
 def api_get_portfolio():
     user = request.current_user
     positions = Position.query.filter_by(user_id=user.id).all()
-    total_position_value = 0
-    total_cost = 0
+    total_position_value = total_cost = 0
     for p in positions:
-        quote = _cache.get("quotes", {}).get(p.symbol, {})
-        current_price = quote.get("price") or 0
+        current_price = _cache.get("quotes", {}).get(p.symbol, {}).get("price") or 0
         total_position_value += current_price * p.quantity
         total_cost += p.avg_cost * p.quantity
-
     return jsonify({
         "cash_balance": round(user.cash_balance, 2),
         "positions_value": round(total_position_value, 2),
@@ -1640,11 +888,361 @@ def api_get_portfolio():
     })
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Startup
-# ─────────────────────────────────────────────────────────────────────────────
+@app.route("/api/trading/transfer", methods=["POST"])
+@login_required_json
+def api_transfer_cash():
+    data = request.get_json() or {}
+    recipient_raw = (data.get("recipient") or data.get("username") or data.get("email") or "").strip()
+    note = (data.get("note") or "").strip()
+    try:
+        amount = float(data.get("amount", 0))
+    except Exception:
+        return jsonify({"success": False, "error": "Amount must be numeric"}), 400
+    if not recipient_raw:
+        return jsonify({"success": False, "error": "Recipient is required"}), 400
+    if amount <= 0:
+        return jsonify({"success": False, "error": "Amount must be > 0"}), 400
+    sender = request.current_user
+    recipient = User.query.filter((User.username == recipient_raw) | (User.email == recipient_raw)).first()
+    if not recipient:
+        return jsonify({"success": False, "error": "Recipient not found"}), 404
+    if recipient.id == sender.id:
+        return jsonify({"success": False, "error": "Cannot transfer to yourself"}), 400
+    if sender.cash_balance < amount:
+        return jsonify({"success": False, "error": "Insufficient cash"}), 400
+    transfer = CashTransfer(sender_id=sender.id, receiver_id=recipient.id, amount=amount, note=note or None)
+    sender.cash_balance -= amount
+    recipient.cash_balance += amount
+    db.session.add(transfer)
+    db.session.commit()
+    return jsonify({"success": True, "transfer": transfer.to_dict(), "sender_balance": round(sender.cash_balance, 2)})
+
+
+@app.route("/api/trading/transfers")
+@login_required_json
+def api_get_transfers():
+    user = request.current_user
+    rows = CashTransfer.query.filter(
+        (CashTransfer.sender_id == user.id) | (CashTransfer.receiver_id == user.id)
+    ).order_by(CashTransfer.created_at.desc()).limit(100).all()
+    out = []
+    for tr in rows:
+        sender = User.query.get(tr.sender_id)
+        receiver = User.query.get(tr.receiver_id)
+        direction = "OUT" if tr.sender_id == user.id else "IN"
+        out.append({
+            **tr.to_dict(), "direction": direction,
+            "sender_username": sender.username if sender else None,
+            "receiver_username": receiver.username if receiver else None,
+        })
+    return jsonify({"transfers": out})
+
+
+# ── Balance History API ──
+@app.route("/api/user/balance-history")
+@login_required_json
+def api_balance_history():
+    range_key = (request.args.get("range") or "1M").upper()
+    if range_key not in ("1D", "1W", "1M", "1Y", "YTD"):
+        return jsonify({"error": "Invalid range"}), 400
+    start_dt = _resolve_range_start(range_key)
+    snaps = BalanceSnapshot.query.filter(
+        BalanceSnapshot.user_id == request.current_user.id,
+        BalanceSnapshot.created_at >= start_dt.isoformat(),
+    ).order_by(BalanceSnapshot.created_at.asc()).all()
+    user = request.current_user
+    positions = Position.query.filter_by(user_id=user.id).all()
+    portfolio_value = 0.0
+    for p in positions:
+        quote = _cache.get("quotes", {}).get(p.symbol, {})
+        portfolio_value += (quote.get("price") or 0) * p.quantity
+    history = [s.to_dict() for s in snaps]
+    history.append({
+        "id": None, "user_id": user.id,
+        "cash_balance": round(user.cash_balance, 2),
+        "portfolio_value": round(portfolio_value, 2),
+        "total_value": round(user.cash_balance + portfolio_value, 2),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return jsonify({
+        "range": range_key, "snapshots": history, "count": len(history),
+        "current": {
+            "cash_balance": round(user.cash_balance, 2),
+            "portfolio_value": round(portfolio_value, 2),
+            "total_value": round(user.cash_balance + portfolio_value, 2),
+        },
+    })
+
+
+# ── REST API ──
+def _rest_ok(data=None, status=200, **extra):
+    payload = {"success": True}
+    if data is not None:
+        payload["data"] = data
+    payload.update(extra)
+    return jsonify(payload), status
+
+
+def _rest_error(message, status=400, code=None, **extra):
+    payload = {"success": False, "error": message}
+    if code:
+        payload["code"] = code
+    payload.update(extra)
+    return jsonify(payload), status
+
+
+def _symbol_info_or_error(symbol):
+    sym = (symbol or "").strip().upper()
+    if sym not in SYMBOL_INFO:
+        return None, _rest_error(f"Unknown symbol: {sym}", status=404, code="symbol_not_found")
+    return sym, None
+
+
+def _portfolio_snapshot_for_user(user):
+    positions = Position.query.filter_by(user_id=user.id).all()
+    total_position_value = total_cost = 0.0
+    holdings = []
+    for p in positions:
+        quote = _cache.get("quotes", {}).get(p.symbol, {})
+        current_price = quote.get("price") or 0.0
+        market_value = current_price * p.quantity
+        cost_basis = p.avg_cost * p.quantity
+        unrealized_pnl = market_value - cost_basis
+        total_position_value += market_value
+        total_cost += cost_basis
+        holdings.append({
+            **p.to_dict(), "current_price": current_price,
+            "market_value": round(market_value, 2),
+            "unrealized_pnl": round(unrealized_pnl, 2),
+        })
+    return {
+        "user": {"id": user.id, "username": user.username, "email": user.email},
+        "cash_balance": round(user.cash_balance, 2),
+        "positions_value": round(total_position_value, 2),
+        "total_value": round(user.cash_balance + total_position_value, 2),
+        "total_cost": round(total_cost, 2),
+        "unrealized_pnl": round(total_position_value - total_cost, 2),
+        "positions": holdings,
+    }
+
+
+@app.route("/api/rest/docs")
+def api_rest_docs():
+    return _rest_ok({
+        "authentication": {"api_key_header": "X-API-Key: <key>", "authorization_header": "Authorization: Bearer <key>"},
+        "public_endpoints": [
+            "GET /api/rest/docs", "GET /api/rest/health", "GET /api/rest/stocks",
+            "GET /api/rest/stocks/<symbol>/quote", "GET /api/rest/stocks/<symbol>/history",
+        ],
+        "api_key_endpoints": [
+            "GET /api/rest/account", "GET /api/rest/account/portfolio",
+            "GET /api/rest/account/positions", "GET /api/rest/account/orders",
+            "POST /api/rest/account/orders", "POST /api/rest/account/orders/<id>/cancel",
+            "GET /api/rest/account/transactions",
+        ],
+    })
+
+
+@app.route("/api/rest/health")
+def api_rest_health():
+    with _lock:
+        return _rest_ok({
+            "status": "ok", "mode": _cache.get("mode"), "last_updated": _cache.get("last_updated"),
+            "error": _cache.get("error"), "stocks_count": len(STOCKS),
+            "historical_loading": _historical_loading, "historical_error": _historical_error,
+            "historical_loaded_at": _historical_loaded_at,
+        })
+
+
+@app.route("/api/rest/stocks")
+def api_rest_stocks():
+    include_quotes = (request.args.get("include_quotes") or "false").strip().lower() in ("1", "true", "yes", "on")
+    payload = {"stocks": STOCKS, "count": len(STOCKS)}
+    if include_quotes:
+        with _lock:
+            payload["quotes"] = dict(_cache.get("quotes", {}))
+            payload["last_updated"] = _cache.get("last_updated")
+    return _rest_ok(payload)
+
+
+@app.route("/api/rest/stocks/quotes")
+def api_rest_stocks_quotes():
+    symbols_param = (request.args.get("symbols") or "").strip().upper()
+    with _lock:
+        all_quotes = dict(_cache.get("quotes", {}))
+        last_updated = _cache.get("last_updated")
+    if symbols_param:
+        wanted = {s.strip() for s in symbols_param.split(",") if s.strip()}
+        result = {sym: q for sym, q in all_quotes.items() if sym in wanted}
+    else:
+        result = dict(all_quotes)
+    return _rest_ok({"quotes": result, "count": len(result), "last_updated": last_updated})
+
+
+@app.route("/api/rest/stocks/<symbol>/quote")
+def api_rest_stock_quote(symbol):
+    symbol, err = _symbol_info_or_error(symbol)
+    if err:
+        return err
+    with _lock:
+        quote = dict(_cache.get("quotes", {}).get(symbol, {}))
+        last_updated = _cache.get("last_updated")
+    if not quote:
+        return _rest_error(f"No live quote available for {symbol}", status=404, code="quote_not_available")
+    return _rest_ok({
+        "symbol": symbol, "name": SYMBOL_INFO[symbol]["name"],
+        "sector": SYMBOL_INFO[symbol]["sector"], "quote": quote, "last_updated": last_updated,
+    })
+
+
+@app.route("/api/rest/stocks/<symbol>/history")
+def api_rest_stock_history(symbol):
+    symbol, err = _symbol_info_or_error(symbol)
+    if err:
+        return err
+    range_key = (request.args.get("range") or "1M").upper()
+    if range_key not in ("1D", "1W", "1M", "1Y", "5Y", "YTD"):
+        return _rest_error(f"Invalid range: {range_key}", 400, "invalid_range")
+    from_raw, to_raw = request.args.get("from"), request.args.get("to")
+    try:
+        from_ts = _parse_date_bound_to_ts(from_raw, end_of_day=False)
+        to_ts = _parse_date_bound_to_ts(to_raw, end_of_day=True)
+    except Exception:
+        return _rest_error("Invalid date format", 400, "invalid_date_bounds")
+    now_ts = datetime.now(timezone.utc).timestamp()
+    if from_ts is None or to_ts is None:
+        start_dt = _resolve_range_start(range_key)
+        from_ts = from_ts or start_dt.timestamp()
+        to_ts = to_ts or now_ts
+    with _lock:
+        points = [p for p in _daily_bars_cache.get(symbol, []) if from_ts <= p.get("ts", 0) <= to_ts]
+    cnt = _resolve_trading_day_count(range_key)
+    if cnt is not None:
+        points = points[-cnt:]
+    return _rest_ok({
+        "symbol": symbol, "range": range_key, "precision": "day",
+        "from": _ts_to_ymd(from_ts), "to": _ts_to_ymd(to_ts),
+        "points": points, "count": len(points),
+    })
+
+
+@app.route("/api/rest/account")
+@api_key_required_json
+def api_rest_account():
+    user = request.current_user
+    return _rest_ok({
+        "id": user.id, "username": user.username, "email": user.email,
+        "api_key": user.api_key, "cash_balance": round(user.cash_balance, 2),
+    })
+
+
+@app.route("/api/rest/account/portfolio")
+@api_key_required_json
+def api_rest_account_portfolio():
+    return _rest_ok(_portfolio_snapshot_for_user(request.current_user))
+
+
+@app.route("/api/rest/account/positions")
+@api_key_required_json
+def api_rest_account_positions():
+    positions = Position.query.filter_by(user_id=request.current_user.id).all()
+    rows = []
+    for p in positions:
+        quote = _cache.get("quotes", {}).get(p.symbol, {})
+        cp = quote.get("price")
+        market_value = (cp or 0) * p.quantity
+        unrealized_pnl = ((cp or 0) - p.avg_cost) * p.quantity if p.quantity > 0 else 0
+        rows.append({**p.to_dict(), "current_price": cp, "market_value": round(market_value, 2), "unrealized_pnl": round(unrealized_pnl, 2)})
+    return _rest_ok({"positions": rows, "count": len(rows)})
+
+
+@app.route("/api/rest/account/orders")
+@api_key_required_json
+def api_rest_account_orders():
+    user = request.current_user
+    status_filter = (request.args.get("status") or "").strip()
+    symbol_filter = (request.args.get("symbol") or "").strip().upper()
+    limit = min(max(int(request.args.get("limit", 100)), 1), 500)
+    query = Order.query.filter_by(user_id=user.id)
+    if status_filter:
+        statuses = [s.strip().upper() for s in status_filter.split(",") if s.strip()]
+        if statuses:
+            query = query.filter(Order.status.in_(statuses))
+    if symbol_filter:
+        query = query.filter(Order.symbol == symbol_filter)
+    return _rest_ok({
+        "orders": [o.to_dict() for o in query.order_by(Order.created_at.desc()).limit(limit).all()],
+        "count": len(query.all()),
+    })
+
+
+@app.route("/api/rest/account/orders/<int:order_id>")
+@api_key_required_json
+def api_rest_account_order_by_id(order_id):
+    order = Order.query.filter_by(id=order_id, user_id=request.current_user.id).first()
+    if not order:
+        return _rest_error("Order not found", status=404, code="order_not_found")
+    return _rest_ok({"order": order.to_dict()})
+
+
+@app.route("/api/rest/account/orders", methods=["POST"])
+@api_key_required_json
+def api_rest_account_create_order():
+    data = request.get_json() or {}
+    symbol = (data.get("symbol") or "").strip().upper()
+    side = (data.get("side") or "").strip().upper()
+    order_type = (data.get("order_type") or "MARKET").strip().upper()
+    try:
+        quantity = int(data.get("quantity", 0))
+    except Exception:
+        return _rest_error("Quantity must be an integer", 400, "invalid_quantity")
+    limit_price = data.get("limit_price")
+    if limit_price is not None and str(limit_price).strip() != "":
+        try:
+            limit_price = float(limit_price)
+        except Exception:
+            return _rest_error("Limit price must be numeric", 400, "invalid_limit_price")
+    else:
+        limit_price = None
+    success, result = trading_engine.create_order(request.current_user.id, symbol, side, order_type, quantity, limit_price)
+    if not success:
+        return _rest_error(result, 400, "order_rejected")
+    return _rest_ok({"order": result.to_dict()}, status=201)
+
+
+@app.route("/api/rest/account/orders/<int:order_id>/cancel", methods=["POST"])
+@api_key_required_json
+def api_rest_account_cancel_order(order_id):
+    success, result = trading_engine.cancel_order(request.current_user.id, order_id)
+    if not success:
+        status = 404 if "not found" in str(result).lower() else 400
+        return _rest_error(result, status=status, code="cancel_failed")
+    return _rest_ok({"order": result.to_dict()})
+
+
+@app.route("/api/rest/account/transactions")
+@api_key_required_json
+def api_rest_account_transactions():
+    limit = min(max(int(request.args.get("limit", 100)), 1), 500)
+    txns = Transaction.query.filter_by(user_id=request.current_user.id).order_by(Transaction.created_at.desc()).limit(limit).all()
+    return _rest_ok({"transactions": [t.to_dict() for t in txns], "count": len(txns)})
+
+
+@app.route("/api/rest/stocks/<symbol>/orders/current")
+@api_key_required_json
+def api_rest_current_orders_for_symbol(symbol):
+    symbol, err = _symbol_info_or_error(symbol)
+    if err:
+        return err
+    orders = Order.query.filter(
+        Order.user_id == request.current_user.id, Order.symbol == symbol,
+        Order.status.in_(["OPEN", "PARTIAL"]),
+    ).order_by(Order.created_at.desc()).all()
+    return _rest_ok({"symbol": symbol, "orders": [o.to_dict() for o in orders], "count": len(orders)})
+
+
+# ── Startup ──
 _started = False
-_ws_started = False
 
 
 def _start_background_fetcher():
@@ -1652,23 +1250,10 @@ def _start_background_fetcher():
     if _started:
         return
     _started = True
-    thread = threading.Thread(target=_background_fetcher, daemon=True)
-    thread.start()
-    logging.info("Background fetcher thread started")
-
-
-def _start_live_ws_streamer():
-    global _ws_started
-    if _ws_started:
-        return
-    _ws_started = True
-    thread = threading.Thread(target=_run_live_ws_stream, daemon=True)
-    thread.start()
-    logging.info("Live websocket streamer thread started")
+    threading.Thread(target=_background_fetcher, daemon=True).start()
 
 
 def _pid_is_running(pid):
-    """Best-effort check whether a PID is alive."""
     try:
         os.kill(pid, 0)
         return True
@@ -1677,87 +1262,63 @@ def _pid_is_running(pid):
 
 
 def _acquire_background_owner_lock():
-    """Acquire process-level lock so only one worker starts background services."""
     global _bg_owner_lock_fd
     if _bg_owner_lock_fd is not None:
         return True
-
     lock_path = BACKGROUND_LOCK_FILE
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-
     for _ in range(2):
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, str(os.getpid()).encode("utf-8"))
             _bg_owner_lock_fd = fd
-            logging.info("Acquired background owner lock: %s (pid=%s)", lock_path, os.getpid())
             return True
         except FileExistsError:
-            # lock may be stale (left by crashed process)
             try:
                 with open(lock_path, "r", encoding="utf-8") as f:
-                    owner_pid_raw = f.read().strip()
-                owner_pid = int(owner_pid_raw)
+                    owner_pid = int(f.read().strip())
             except Exception:
                 owner_pid = None
-
-            # Same-process re-entry (e.g. repeated import/init in one worker):
-            # treat as already-owned and keep background services enabled.
             if owner_pid == os.getpid():
                 try:
                     _bg_owner_lock_fd = os.open(lock_path, os.O_RDWR)
                 except Exception:
                     _bg_owner_lock_fd = None
-                logging.info("Background owner lock already belongs to current pid=%s", owner_pid)
                 return True
-
             if owner_pid and _pid_is_running(owner_pid):
-                logging.info("Background owner lock held by pid=%s; skipping background threads", owner_pid)
                 return False
-
             try:
                 os.remove(lock_path)
-                logging.warning("Removed stale background owner lock: %s", lock_path)
             except Exception:
                 return False
-        except Exception as e:
-            logging.warning("Could not acquire background owner lock (%s): %s", lock_path, e)
+        except Exception:
             return False
-
     return False
 
 
 def _release_background_owner_lock():
-    """Release lock on process shutdown."""
     global _bg_owner_lock_fd
     if _bg_owner_lock_fd is None:
         return
-
-    lock_path = BACKGROUND_LOCK_FILE
     try:
         os.close(_bg_owner_lock_fd)
     except Exception:
         pass
     _bg_owner_lock_fd = None
-
     try:
-        os.remove(lock_path)
+        os.remove(BACKGROUND_LOCK_FILE)
     except Exception:
         pass
 
 
 def _start_background_services_once():
-    """Start background services in exactly one process."""
     if not _acquire_background_owner_lock():
         return
     _start_background_fetcher()
-    _start_live_ws_streamer()
 
 
-# Starts when module is imported by gunicorn
 atexit.register(_release_background_owner_lock)
 _start_background_services_once()
-
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5000"))

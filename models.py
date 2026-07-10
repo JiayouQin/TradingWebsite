@@ -26,7 +26,7 @@ class User(db.Model):
     email = db.Column(db.String(255), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     api_key = db.Column(db.String(80), unique=True, nullable=False, index=True, default=_gen_api_key)
-    cash_balance = db.Column(db.Float, nullable=False, default=100000.0)  # $100k starting paper money
+    cash_balance = db.Column(db.Float, nullable=False, default=20000.0)  # $20k starting paper money
     created_at = db.Column(db.DateTime, default=_utc_now)
     updated_at = db.Column(db.DateTime, default=_utc_now, onupdate=_utc_now)
 
@@ -133,5 +133,50 @@ class Transaction(db.Model):
             "price": round(self.price, 4),
             "total": round(self.total, 2),
             "tick_ts": self.tick_ts,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class CashTransfer(db.Model):
+    __tablename__ = "cash_transfers"
+
+    id = db.Column(db.Integer, primary_key=True)
+    sender_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    receiver_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    amount = db.Column(db.Float, nullable=False)
+    note = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(db.DateTime, default=_utc_now, index=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "sender_id": self.sender_id,
+            "receiver_id": self.receiver_id,
+            "amount": round(self.amount, 2),
+            "note": self.note,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class BalanceSnapshot(db.Model):
+    """Periodic snapshot of a user's cash balance + portfolio value for charting."""
+    __tablename__ = "balance_snapshots"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    cash_balance = db.Column(db.Float, nullable=False)
+    portfolio_value = db.Column(db.Float, nullable=False, default=0.0)
+    total_value = db.Column(db.Float, nullable=False)
+    created_at = db.Column(db.DateTime, default=_utc_now, index=True)
+
+    user = db.relationship("User", backref=db.backref("balance_snapshots", lazy=True, cascade="all, delete-orphan"))
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "cash_balance": round(self.cash_balance, 2),
+            "portfolio_value": round(self.portfolio_value, 2),
+            "total_value": round(self.total_value, 2),
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

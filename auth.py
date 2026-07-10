@@ -20,6 +20,51 @@ def login_required_json(api_func):
     return wrapper
 
 
+def _extract_api_key_from_request():
+    """Extract API key from headers or query string.
+
+    Supported forms:
+      - X-API-Key: <key>
+      - Authorization: Bearer <key>
+      - Authorization: ApiKey <key>
+      - ?api_key=<key>
+    """
+    header_key = (request.headers.get("X-API-Key") or "").strip()
+    if header_key:
+        return header_key
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header:
+        lower = auth_header.lower()
+        if lower.startswith("bearer "):
+            return auth_header[7:].strip()
+        if lower.startswith("apikey "):
+            return auth_header[7:].strip()
+
+    query_key = (request.args.get("api_key") or "").strip()
+    if query_key:
+        return query_key
+
+    return ""
+
+
+def api_key_required_json(api_func):
+    """Decorator for API-key authenticated JSON endpoints."""
+    @functools.wraps(api_func)
+    def wrapper(*args, **kwargs):
+        api_key = _extract_api_key_from_request()
+        if not api_key:
+            return jsonify({"success": False, "error": "API key required"}), 401
+
+        user = User.query.filter_by(api_key=api_key).first()
+        if not user:
+            return jsonify({"success": False, "error": "Invalid API key"}), 401
+
+        request.current_user = user
+        return api_func(*args, **kwargs)
+    return wrapper
+
+
 def login_required(view_func):
     """Decorator for page routes — redirects to login page if not logged in."""
     @functools.wraps(view_func)

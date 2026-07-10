@@ -4,11 +4,12 @@ services:
     container_name: stock-tracker
     ports:
       - "5000:5000"
+    env_file:
+      - .env
     environment:
-      - MASSIVE_API_KEY=${MASSIVE_API_KEY:-}
-      - FMP_API_KEY=${FMP_API_KEY:-}
-      - API_BASE=${API_BASE:-https://api.massive.com}
-      - REFRESH_INTERVAL=${REFRESH_INTERVAL:-30}
+      - FMP_API_KEY=${FMP_API_KEY}
+      - FMP_API_BASE=${FMP_API_BASE:-https://financialmodelingprep.com/stable}
+      - REFRESH_INTERVAL=${REFRESH_INTERVAL:-12}
       - PERSIST_INTERVAL=${PERSIST_INTERVAL:-1800}
     volumes:
       - history_data:/app/data

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -20,12 +20,20 @@
     .flash { background: rgba(220,38,38,0.14); border: 1px solid #dc2626; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 13px; color: #fca5a5; }
     .auth-link { text-align: center; margin-top: 20px; font-size: 13px; color: #7a8499; }
     .auth-link a { color: #16a34a; text-decoration: none; }
+    .lang-bar { position: fixed; top: 16px; right: 16px; }
+    .lang-select { background:#171d2e; color:#e4e9f2; border:1px solid #232b40; border-radius:6px; padding:6px 8px; }
   </style>
 </head>
 <body>
+  <div class="lang-bar">
+    <select id="langSelect" class="lang-select" aria-label="Language">
+      <option value="zh">中文</option>
+      <option value="en">English</option>
+    </select>
+  </div>
   <div class="auth-card">
-    <h1>Welcome back</h1>
-    <p>Log in to your trading account</p>
+    <h1 id="title">Welcome back</h1>
+    <p id="subtitle">Log in to your trading account</p>
     {% with messages = get_flashed_messages() %}
       {% if messages %}
         {% for msg in messages %}<div class="flash">{{ msg }}</div>{% endfor %}
@@ -33,17 +41,42 @@
     {% endwith %}
     <form method="POST" action="/login">
       <div class="form-group">
-        <label>Username or Email</label>
+        <label id="labelUser">Username or Email</label>
         <input type="text" name="username" required autofocus>
       </div>
       <div class="form-group">
-        <label>Password</label>
+        <label id="labelPass">Password</label>
         <input type="password" name="password" required>
       </div>
-      <button type="submit" class="btn">Log In</button>
+      <button type="submit" class="btn" id="btnLogin">Log In</button>
     </form>
-    <div class="auth-link">Don't have an account? <a href="/register">Register</a></div>
-    <div class="auth-link"><a href="/">← Back to Dashboard</a></div>
+    <div class="auth-link"><span id="noAccount">Don't have an account?</span> <a id="linkRegister" href="/register">Register</a></div>
+    <div class="auth-link"><a id="linkBack" href="/">← Back to Dashboard</a></div>
   </div>
+  <script>
+    const langSelect = document.getElementById('langSelect');
+    const I18N = {
+      zh: {
+        title: '欢迎回来', subtitle: '登录你的交易账户', labelUser: '用户名或邮箱', labelPass: '密码', btnLogin: '登录',
+        noAccount: '还没有账户？', linkRegister: '注册', linkBack: '← 返回首页'
+      },
+      en: {
+        title: 'Welcome back', subtitle: 'Log in to your trading account', labelUser: 'Username or Email', labelPass: 'Password', btnLogin: 'Log In',
+        noAccount: "Don't have an account?", linkRegister: 'Register', linkBack: '← Back to Dashboard'
+      }
+    };
+    function applyLanguage(lang) {
+      const t = I18N[lang] || I18N.en;
+      document.documentElement.lang = lang === 'zh' ? 'zh' : 'en';
+      Object.keys(t).forEach(k => { const el = document.getElementById(k); if (el) el.textContent = t[k]; });
+    }
+    const saved = localStorage.getItem('lang') || 'zh';
+    langSelect.value = saved;
+    applyLanguage(saved);
+    langSelect.addEventListener('change', () => {
+      localStorage.setItem('lang', langSelect.value);
+      applyLanguage(langSelect.value);
+    });
+  </script>
 </body>
 </html>

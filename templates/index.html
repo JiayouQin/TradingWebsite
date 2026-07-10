@@ -1,1365 +1,422 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>US Stock Tracker — Live 30s Trends</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    :root {
-      --bg: #0a0e17;
-      --card-bg: #131826;
-      --card-bg-2: #171d2e;
-      --card-border: #232b40;
-      --text: #e4e9f2;
-      --text-dim: #7a8499;
-      --text-dimmer: #565f73;
-      --blue: #16a34a;
-      --blue-bg: rgba(22,163,74,0.14);
-      --red: #dc2626;
-      --red-bg: rgba(220,38,38,0.14);
-      --accent: #16a34a;
-      --warn: #f0a020;
-      --radius: 12px;
-    }
-    body {
-      font-family: 'Inter', -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      height: 100vh;
-      overflow: hidden;
-    }
-    .container {
-      max-width: 1280px;
-      height: 100%;
-      margin: 0 auto;
-      padding: 16px 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      overflow: hidden;
-    }
-
-    header {
-      display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 0; flex-wrap: wrap; gap: 12px;
-    }
-    .header-left { display: flex; align-items: center; gap: 14px; }
-    .logo {
-      width: 46px; height: 46px;
-      background: var(--accent);
-      border-radius: 11px; display: flex; align-items: center; justify-content: center;
-      font-size: 14px; font-weight: 700; letter-spacing: 0.4px;
-    }
-    .header-left h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }
-    .header-left p { font-size: 12.5px; color: var(--text-dim); margin-top: 2px; }
-    .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-
-    .status-badge {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 8px 14px; background: var(--card-bg);
-      border: 1px solid var(--card-border); border-radius: 100px;
-      font-size: 13px; font-weight: 500;
-    }
-    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
-    .status-dot.live { background: var(--blue); }
-    .status-dot.error { background: var(--red); }
-
-    .mode-badge {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 5px 12px; border-radius: 6px; font-size: 11px;
-      font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
-    }
-    .mode-badge.live { background: var(--blue-bg); color: var(--blue); }
-
-    .stats-row {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px; margin-bottom: 0;
-    }
-    .stat-card {
-      background: var(--card-bg); border: 1px solid var(--card-border);
-      border-radius: var(--radius); padding: 16px 18px;
-    }
-    .stat-card .label { font-size: 11.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.6px; }
-    .stat-card .value { font-size: 24px; font-weight: 700; margin-top: 4px; font-family: 'JetBrains Mono', monospace; }
-    .stat-card .value.green { color: var(--blue); }
-    .stat-card .value.red { color: var(--red); }
-
-    .error-banner {
-      background: var(--red-bg); border: 1px solid var(--red);
-      border-radius: var(--radius); padding: 12px 16px; margin-bottom: 18px;
-      font-size: 13px; display: none;
-    }
-    .error-banner.show { display: block; }
-
-    .table-card {
-      background: var(--card-bg); border: 1px solid var(--card-border);
-      border-radius: var(--radius); overflow: hidden;
-    }
-    .main-layout {
-      display: grid;
-      grid-template-columns: 380px minmax(0, 1fr);
-      gap: 14px;
-      align-items: stretch;
-      margin-top: 0;
-      flex: 1;
-      min-height: 0;
-    }
-    .sidebar-panel {
-      min-width: 0;
-      min-height: 0;
-      height: 100%;
-      display: flex;
-    }
-    .chart-area {
-      min-width: 0;
-      min-height: 0;
-      height: 100%;
-      display: flex;
-    }
-    .sidebar-panel .table-card {
-      height: 100%;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      width: 100%;
-    }
-    .table-header {
-      padding: 18px 22px; border-bottom: 1px solid var(--card-border);
-      display: flex; align-items: center; justify-content: space-between;
-    }
-    .table-header h2 { font-size: 16px; font-weight: 600; }
-    .table-header .hint { font-size: 12px; color: var(--text-dim); }
-    .table-wrap { overflow-x: auto; }
-    .sidebar-panel .table-wrap {
-      flex: 1;
-      min-height: 0;
-      height: 100%;
-      overflow-y: auto;
-      overflow-x: hidden;
-    }
-    table { width: 100%; border-collapse: collapse; }
-    thead th {
-      text-align: left; padding: 12px 22px; font-size: 11.5px; font-weight: 600;
-      text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-dim);
-      border-bottom: 1px solid var(--card-border); white-space: nowrap;
-    }
-    thead th.right { text-align: right; }
-    tbody tr {
-      border-bottom: 1px solid var(--card-border); cursor: pointer;
-      transition: background 0.15s;
-    }
-    tbody tr:last-child { border-bottom: none; }
-    tbody tr:hover { background: var(--card-bg-2); }
-    tbody tr.selected { background: rgba(22,163,74,0.14); }
-    tbody td { padding: 14px 22px; font-size: 14px; white-space: nowrap; }
-    tbody td.right { text-align: right; }
-    tbody td.mono { font-family: 'JetBrains Mono', monospace; }
-    .symbol-cell { display: block; }
-    .symbol-info .sym { font-weight: 700; font-size: 14.5px; }
-    .symbol-info .nm { font-size: 12px; color: var(--text-dim); margin-top: 1px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .placeholder-row td { color: var(--text-dimmer); font-style: italic; }
-
-    /* Chart panel — always visible to avoid canvas sizing issues */
-    .chart-panel {
-      background: var(--card-bg); border: 1px solid var(--card-border);
-      border-radius: var(--radius); margin-top: 0; overflow: hidden;
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-    }
-    .chart-header {
-      padding: 18px 22px; border-bottom: 1px solid var(--card-border);
-      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-    }
-    .chart-title { display: flex; align-items: center; gap: 8px; }
-    .chart-title h2 { font-size: 17px; font-weight: 700; }
-    .chart-title .sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
-    .chart-meta { display: flex; gap: 22px; flex-wrap: wrap; }
-    .meta-item .lbl { font-size: 10.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.5px; }
-    .meta-item .val { font-size: 15px; font-weight: 600; font-family: 'JetBrains Mono', monospace; margin-top: 2px; }
-    .range-controls {
-      display: inline-flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      background: var(--card-bg-2);
-      border: 1px solid var(--card-border);
-      border-radius: 8px;
-      padding: 5px;
-    }
-    .precision-controls {
-      display: inline-flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      background: var(--card-bg-2);
-      border: 1px solid var(--card-border);
-      border-radius: 8px;
-      padding: 5px;
-    }
-    .range-btn {
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-dim);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    .precision-btn {
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-dim);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    .range-btn:hover { color: var(--text); }
-    .precision-btn:hover { color: var(--text); }
-    .range-btn.active {
-      background: rgba(22,163,74,0.20);
-      border-color: rgba(22,163,74,0.45);
-      color: #bbf7d0;
-    }
-    .precision-btn.active {
-      background: rgba(22,163,74,0.20);
-      border-color: rgba(22,163,74,0.45);
-      color: #bbf7d0;
-    }
-    .precision-btn.disabled {
-      opacity: 0.35;
-      cursor: not-allowed;
-    }
-    .action-btn {
-      border: 1px solid var(--card-border);
-      background: var(--card-bg-2);
-      color: var(--text-dim);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    .action-btn:hover { color: var(--text); border-color: rgba(22,163,74,0.45); }
-    .chart-body { padding: 14px 18px 18px; height: 100%; min-height: 0; position: relative; flex: 1; }
-
-    .chart-trade-menu {
-      position: fixed;
-      display: none;
-      width: 280px;
-      background: var(--card-bg-2);
-      border: 1px solid var(--card-border);
-      border-radius: 10px;
-      box-shadow: 0 18px 30px rgba(0, 0, 0, 0.45);
-      z-index: 2000;
-      padding: 14px;
-    }
-    .chart-trade-menu.show { display: block; }
-    .chart-trade-title { font-size: 13px; font-weight: 700; margin-bottom: 10px; }
-    .chart-trade-title .dim { color: var(--text-dim); font-weight: 500; }
-    .trade-form-row { display: flex; gap: 8px; margin-bottom: 8px; }
-    .trade-form-group { flex: 1; }
-    .trade-form-group label {
-      display: block;
-      font-size: 10px;
-      letter-spacing: 0.4px;
-      text-transform: uppercase;
-      color: var(--text-dim);
-      margin-bottom: 4px;
-    }
-    .trade-form-group select,
-    .trade-form-group input {
-      width: 100%;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--card-border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      font-size: 12px;
-      font-family: inherit;
-    }
-    .trade-form-group input:focus,
-    .trade-form-group select:focus {
-      outline: none;
-      border-color: rgba(22,163,74,0.65);
-    }
-    .chart-trade-actions { display: flex; gap: 8px; margin-top: 10px; }
-    .trade-btn {
-      flex: 1;
-      border: none;
-      border-radius: 6px;
-      padding: 9px 10px;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    .trade-btn-submit { background: #16a34a; color: #fff; }
-    .trade-btn-cancel { background: var(--bg); color: var(--text-dim); border: 1px solid var(--card-border); }
-    .chart-trade-toast {
-      position: fixed;
-      right: 16px;
-      bottom: 16px;
-      font-size: 12px;
-      padding: 10px 14px;
-      border-radius: 8px;
-      border: 1px solid var(--card-border);
-      background: var(--card-bg-2);
-      color: var(--text);
-      z-index: 2100;
-      opacity: 0;
-      transform: translateY(8px);
-      pointer-events: none;
-      transition: opacity 0.18s ease, transform 0.18s ease;
-    }
-    .chart-trade-toast.show { opacity: 1; transform: translateY(0); }
-    .chart-trade-toast.success { border-color: rgba(22,163,74,0.6); color: #bbf7d0; }
-    .chart-trade-toast.error { border-color: rgba(220,38,38,0.7); color: #fecaca; }
-
-    @media (max-width: 720px) {
-      .container { padding: 16px; }
-      thead th, tbody td { padding: 12px 14px; }
-      .symbol-info .nm { max-width: 140px; }
-      .chart-body { min-height: 280px; }
-      .main-layout { grid-template-columns: 1fr; }
-      body { overflow: auto; height: auto; }
-      .container { height: auto; overflow: visible; }
-    }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>美股追踪器</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}:root{--bg:#0a0e17;--card-bg:#131826;--card-bg-2:#171d2e;--card-border:#232b40;--text:#e4e9f2;--text-dim:#7a8499;--text-dimmer:#565f73;--blue:#16a34a;--blue-bg:rgba(22,163,74,0.14);--red:#dc2626;--red-bg:rgba(220,38,38,0.14);--accent:#16a34a;--warn:#f0a020;--radius:12px}
+body{font-family:Inter,-apple-system,sans-serif;background:var(--bg);color:var(--text);height:100vh;overflow:hidden}
+.container{max-width:1280px;height:100%;margin:0 auto;padding:16px 0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:0;flex-wrap:wrap;gap:12px}
+.header-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.lang-select{background:var(--card-bg-2);color:var(--text-dim);border:1px solid var(--card-border);border-radius:6px;padding:6px 8px;font-size:12px}
+.status-badge{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;background:var(--card-bg);border:1px solid var(--card-border);border-radius:100px;font-size:13px;font-weight:500}
+.status-dot{width:8px;height:8px;border-radius:50%;background:var(--text-dim)}
+.status-dot.live{background:var(--blue)}
+.status-dot.error{background:var(--red)}
+.mode-badge{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase}
+.mode-badge.live{background:var(--blue-bg);color:var(--blue)}
+.balance-row{display:flex;gap:12px;align-items:stretch}
+.balance-chart-wrap{flex:1;min-width:0;background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--radius);padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+.balance-chart-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.balance-chart-header .title{font-size:13px;font-weight:600}
+.balance-range-controls{display:inline-flex;gap:4px;background:var(--card-bg-2);border:1px solid var(--card-border);border-radius:6px;padding:3px}
+.balance-range-btn{border:1px solid transparent;background:transparent;color:var(--text-dim);font-size:11px;font-weight:600;padding:4px 8px;border-radius:4px;cursor:pointer}
+.balance-range-btn:hover{color:var(--text)}
+.balance-range-btn.active{background:rgba(22,163,74,0.2);border-color:rgba(22,163,74,0.45);color:#bbf7d0}
+.balance-chart-body{flex:1;min-height:0;position:relative}
+.balance-single-card{background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--radius);flex:1;display:flex;flex-direction:column;overflow:hidden}
+.balance-values-row{display:flex;align-items:center;padding:16px 18px 12px;border-bottom:1px solid var(--card-border);gap:0}
+.balance-value-block{flex:1;padding:0 14px;display:flex;flex-direction:column}
+.balance-value-block:first-child{padding-left:0;border-right:1px solid var(--card-border)}
+.balance-value-block:last-child{padding-right:0}
+.balance-value-block .value{font-size:24px;font-weight:700;font-family:'JetBrains Mono',monospace;margin-top:0}
+.balance-value-block .label{font-size:11.5px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.6px;margin-bottom:3px}
+.error-banner{background:var(--red-bg);border:1px solid var(--red);border-radius:var(--radius);padding:12px 16px;margin-bottom:0;font-size:13px;display:none}
+.error-banner.show{display:block}
+.table-card{background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--radius);overflow:hidden}
+.main-layout{display:grid;grid-template-columns:380px minmax(0,1fr);gap:14px;align-items:stretch;margin-top:0;flex:1;min-height:0}
+.sidebar-panel{min-width:0;min-height:0;height:100%;display:flex;position:relative}
+.sidebar-stack{display:flex;flex-direction:column;gap:12px;width:100%;min-height:0;height:100%}
+.chart-area{min-width:0;min-height:0;height:100%;display:flex}
+.sidebar-stack .table-card{min-height:0;display:flex;flex-direction:column;width:100%}
+.resize-handle{position:absolute;top:0;right:-7px;width:14px;height:100%;cursor:col-resize;z-index:10}
+.resize-handle::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:3px;height:40px;background:var(--card-border);border-radius:2px;opacity:0.5}
+.resize-handle:hover::after,.resize-handle:active::after{opacity:1;background:var(--accent)}
+.companies-card{flex:1}
+.table-header{padding:18px 22px;border-bottom:1px solid var(--card-border);display:flex;align-items:center;justify-content:space-between}
+.table-header h2{font-size:16px;font-weight:600}
+.table-header .hint{font-size:12px;color:var(--text-dim)}
+.stock-search-wrap{padding:8px 14px;border-bottom:1px solid var(--card-border);display:flex;gap:4px}
+.stock-search-wrap input{flex:1;background:var(--bg);color:var(--text);border:1px solid var(--card-border);border-radius:6px;padding:6px 10px;font-size:12px;font-family:inherit;outline:none}
+.stock-search-wrap input:focus{border-color:rgba(22,163,74,.65)}
+.stock-search-wrap input::placeholder{color:var(--text-dimmer)}
+.table-wrap{overflow-x:auto}
+.companies-card .table-wrap{flex:1;min-height:0;height:100%;overflow-y:auto;overflow-x:hidden}
+.widget-card{flex:1;min-height:0;display:flex;flex-direction:column}
+.widget-card .table-wrap{flex:1;min-height:60px;overflow-y:auto;overflow-x:hidden}
+.company-table thead th{font-size:11px;padding:10px 16px}
+.company-table tbody td{font-size:13px;padding:11px 16px}
+.company-table .symbol-info .sym{font-size:13px}
+.company-table .symbol-info .nm{font-size:11px}
+.chg-pos{color:var(--blue);font-weight:600}
+.chg-neg{color:var(--red);font-weight:600}
+.widget-title-note{font-size:11px;color:var(--text-dim);white-space:nowrap}
+.tiny-table thead th{font-size:10px;padding:9px 14px}
+.tiny-table tbody td{font-size:12px;padding:10px 14px}
+.tag-buy{color:var(--blue);font-weight:600}
+.tag-sell{color:var(--red);font-weight:600}
+.order-type-badge{display:inline-block;font-size:9px;padding:1px 5px;border-radius:3px;font-weight:600;vertical-align:middle;margin-left:4px}
+.order-type-badge.market{background:rgba(22,163,74,.15);color:var(--blue)}
+.order-type-badge.limit{background:rgba(240,160,32,.15);color:var(--warn)}
+table{width:100%;border-collapse:collapse}
+thead th{text-align:left;padding:12px 22px;font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.6px;color:var(--text-dim);border-bottom:1px solid var(--card-border);white-space:nowrap}
+thead th.right{text-align:right}
+tbody tr{border-bottom:1px solid var(--card-border);cursor:pointer;transition:background .15s}
+tbody tr:last-child{border-bottom:none}
+tbody tr:hover{background:var(--card-bg-2)}
+tbody tr.selected{background:rgba(22,163,74,0.14)}
+tbody td{padding:14px 22px;font-size:14px;white-space:nowrap}
+tbody td.right{text-align:right}
+tbody td.mono{font-family:'JetBrains Mono',monospace}
+.symbol-cell{display:block}
+.symbol-info .sym{font-weight:700;font-size:14.5px}
+.symbol-info .nm{font-size:12px;color:var(--text-dim);margin-top:1px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.placeholder-row td{color:var(--text-dimmer);font-style:italic}
+.chart-panel{background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--radius);margin-top:0;overflow:hidden;display:flex;flex-direction:column;flex:1;min-height:0}
+.chart-header{padding:18px 22px;border-bottom:1px solid var(--card-border);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.chart-title{display:flex;align-items:center;gap:8px}
+.chart-title h2{font-size:17px;font-weight:700}
+.chart-title .sub{font-size:12px;color:var(--text-dim);margin-top:2px}
+.chart-meta{display:flex;gap:22px;flex-wrap:wrap}
+.meta-item .lbl{font-size:10.5px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.5px}
+.meta-item .val{font-size:15px;font-weight:600;font-family:'JetBrains Mono',monospace;margin-top:2px}
+.range-controls,.precision-controls{display:inline-flex;gap:6px;flex-wrap:wrap;background:var(--card-bg-2);border:1px solid var(--card-border);border-radius:8px;padding:5px}
+.range-btn,.precision-btn{border:1px solid transparent;background:transparent;color:var(--text-dim);font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px;cursor:pointer}
+.range-btn:hover,.precision-btn:hover{color:var(--text)}
+.range-btn.active,.precision-btn.active{background:rgba(22,163,74,0.2);border-color:rgba(22,163,74,0.45);color:#bbf7d0}
+.precision-btn.disabled{opacity:.35;cursor:not-allowed}
+.action-btn{border:1px solid var(--card-border);background:var(--card-bg-2);color:var(--text-dim);font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px;cursor:pointer}
+.action-btn:hover{color:var(--text);border-color:rgba(22,163,74,0.45)}
+.chart-body{padding:14px 18px 18px;min-height:0;position:relative;flex:1}
+.chart-trade-menu{position:fixed;display:none;width:280px;background:var(--card-bg-2);border:1px solid var(--card-border);border-radius:10px;box-shadow:0 18px 30px rgba(0,0,0,.45);z-index:2000;padding:14px}
+.chart-trade-menu.show{display:block}
+.chart-trade-title{font-size:13px;font-weight:700;margin-bottom:10px}
+.chart-trade-title .dim{color:var(--text-dim);font-weight:500}
+.trade-form-row{display:flex;gap:8px;margin-bottom:8px}
+.trade-form-group{flex:1}
+.trade-form-group label{display:block;font-size:10px;letter-spacing:.4px;text-transform:uppercase;color:var(--text-dim);margin-bottom:4px}
+.trade-form-group select,.trade-form-group input{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--card-border);border-radius:6px;padding:8px 10px;font-size:12px;font-family:inherit}
+.trade-form-group input:focus,.trade-form-group select:focus{outline:none;border-color:rgba(22,163,74,.65)}
+.chart-trade-actions{display:flex;gap:8px;margin-top:10px}
+.trade-btn{flex:1;border:none;border-radius:6px;padding:9px 10px;font-size:12px;font-weight:700;cursor:pointer}
+.trade-btn-submit{background:#16a34a;color:#fff}
+.trade-btn-cancel{background:var(--bg);color:var(--text-dim);border:1px solid var(--card-border)}
+.trade-side-toggle{display:flex;gap:6px;margin-bottom:8px}
+.trade-side-btn{flex:1;border:1px solid var(--card-border);background:var(--bg);color:var(--text-dim);border-radius:6px;padding:7px 8px;font-size:11px;font-weight:700;cursor:pointer}
+.trade-side-btn.active-buy{background:rgba(22,163,74,.16);border-color:rgba(22,163,74,.6);color:#bbf7d0}
+.trade-side-btn.active-sell{background:rgba(220,38,38,.16);border-color:rgba(220,38,38,.6);color:#fecaca}
+.chart-trade-toast{position:fixed;right:16px;bottom:16px;font-size:12px;padding:10px 14px;border-radius:8px;border:1px solid var(--card-border);background:var(--card-bg-2);color:var(--text);z-index:2100;opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .18s,transform .18s}
+.chart-trade-toast.show{opacity:1;transform:translateY(0)}
+.chart-trade-toast.success{border-color:rgba(22,163,74,.6);color:#bbf7d0}
+.chart-trade-toast.error{border-color:rgba(220,38,38,.7);color:#fecaca}
+.cancel-order-btn{background:rgba(220,38,38,0.12);border:1px solid rgba(220,38,38,0.3);color:#fecaca;border-radius:4px;cursor:pointer;font-size:12px;padding:2px 6px;line-height:1;transition:background .15s}
+.cancel-order-btn:hover{background:rgba(220,38,38,0.25);border-color:var(--red)}
+.positions-widget{background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;flex-shrink:0}
+.positions-header{padding:14px 18px;border-bottom:1px solid var(--card-border);display:flex;align-items:center;justify-content:space-between}
+.positions-header h2{font-size:13px;font-weight:600}
+.positions-header .hint{font-size:10.5px;color:var(--text-dim)}
+.positions-body{padding:10px 18px 14px;min-height:60px;max-height:240px;overflow-y:auto;overflow-x:hidden}
+.positions-empty{padding:14px 18px;font-size:11px;color:var(--text-dimmer);font-style:italic}
+.position-summary{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:10px;flex-wrap:wrap}
+.position-summary .ps-sym{font-size:14px;font-weight:700;font-family:'JetBrains Mono',monospace}
+.position-summary .ps-pnl{font-size:14px;font-weight:700;font-family:'JetBrains Mono',monospace}
+.position-bar-group{margin-bottom:7px}
+.position-bar-group:last-child{margin-bottom:0}
+.position-bar-label{display:flex;justify-content:space-between;align-items:center;font-size:10.5px;margin-bottom:3px}
+.position-bar-label .lbl{color:var(--text-dim);text-transform:uppercase;letter-spacing:.4px}
+.position-bar-label .val{font-family:'JetBrains Mono',monospace;font-weight:600}
+.position-bar-track{height:12px;background:var(--bg);border-radius:4px;overflow:hidden;position:relative}
+.position-bar-fill{height:100%;border-radius:4px;transition:width .3s ease;min-width:2px}
+.position-bar-fill.cost{background:var(--text-dimmer)}
+.position-bar-fill.up{background:linear-gradient(90deg,#16a34a,#22c55e)}
+.position-bar-fill.down{background:linear-gradient(90deg,#dc2626,#ef4444)}
+@media(max-width:720px){.container{padding:16px}thead th,tbody td{padding:12px 14px}.symbol-info .nm{max-width:140px}.chart-body{min-height:280px}.main-layout{grid-template-columns:1fr}body{overflow:auto;height:auto}.container{height:auto;overflow:visible}.balance-row{flex-direction:column}.balance-values-row{flex-direction:row}.balance-value-block:first-child{border-right:1px solid var(--card-border);border-bottom:none}}
+</style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div class="header-left">
-        <div class="logo">STK</div>
-        <div>
-          <h1>US Stock Tracker</h1>
-          <p>20 major US stocks · Live 30-second price trends</p>
-        </div>
-      </div>
-      <div class="header-right">
-        <a href="/trading" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">Trading</a>
-        <a href="/login" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">Login</a>
-        <a href="/register" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">Register</a>
-        <span class="mode-badge live" id="modeBadge">LIVE</span>
-        <span class="status-badge">
-          <span class="status-dot live" id="statusDot"></span>
-          <span id="statusText">Starting…</span>
-        </span>
-      </div>
-    </header>
+<div class="container">
+<header>
+<div class="header-right" style="width:100%;justify-content:flex-end">
+<select id="langSelect" class="lang-select"><option value="zh">中文</option><option value="en">English</option></select>
+<a id="navTrading" href="/trading" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">交易</a>
+<a id="navLogin" href="/login" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">登录</a>
+<a id="navRegister" href="/register" style="font-size:13px;color:var(--text-dim);text-decoration:none;padding:6px 14px;border:1px solid var(--card-border);border-radius:6px;">注册</a>
+<span class="mode-badge live" id="modeBadge">LIVE</span>
+<span class="status-badge"><span class="status-dot live" id="statusDot"></span><span id="statusText">启动中…</span></span>
+</div>
+</header>
 
-    <div class="stats-row" id="statsRow">
-      <div class="stat-card"><div class="label">Tracked Stocks</div><div class="value" id="statCount">20</div></div>
-      <div class="stat-card"><div class="label">Last Updated</div><div class="value" id="statUpdated" style="font-size:15px">—</div></div>
+<div class="balance-row" id="balanceRow">
+<div class="balance-single-card">
+  <div class="balance-values-row">
+    <div class="balance-value-block">
+      <div class="value" id="balTotal">—</div>
     </div>
-
-    <div class="error-banner" id="errorBanner"></div>
-
-    <div class="main-layout">
-      <aside class="sidebar-panel">
-        <div class="table-card">
-          <div class="table-header">
-            <h2>Companies</h2>
-            <span class="hint">Select one on the left →</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Company</th>
-                  <th class="right">Price</th>
-                </tr>
-              </thead>
-              <tbody id="stockBody">
-                <tr class="placeholder-row"><td colspan="2">Loading market data…</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </aside>
-
-      <section class="chart-area">
-        <div class="chart-panel" id="chartPanel">
-          <div class="chart-header">
-            <div class="chart-title">
-              <div>
-                <h2 id="chartTitle">Select a stock</h2>
-                <div class="sub" id="chartSub">1-day bars · choose a stock and range</div>
-              </div>
-            </div>
-            <div class="range-controls" id="rangeControls"></div>
-            <div class="precision-controls" id="precisionControls"></div>
-            <button class="action-btn" id="resetZoomBtn" type="button">Reset Zoom</button>
-            <div class="chart-meta" id="chartMeta"></div>
-          </div>
-          <div class="chart-body">
-            <canvas id="trendChart"></canvas>
-          </div>
-        </div>
-      </section>
+    <div class="balance-value-block">
+      <div class="label" id="balCashLabel">购买力</div>
+      <div class="value" id="balCash">—</div>
     </div>
   </div>
-
-  <div id="chartTradeMenu" class="chart-trade-menu" role="dialog" aria-label="Quick trade menu">
-    <div class="chart-trade-title">
-      Quick Trade <span class="dim" id="tradeMenuSymbol">—</span>
+  <div class="balance-chart-wrap" style="border:none;background:transparent;padding:0 16px 12px;border-radius:0;gap:6px">
+    <div class="balance-chart-header">
+      <span class="title" id="balanceChartTitle">资产变化</span>
+      <div class="balance-range-controls" id="balanceRangeControls"></div>
     </div>
-    <div class="trade-form-row">
-      <div class="trade-form-group">
-        <label>Side</label>
-        <select id="tradeMenuSide">
-          <option value="BUY">BUY</option>
-          <option value="SELL">SELL</option>
-        </select>
-      </div>
-      <div class="trade-form-group">
-        <label>Type</label>
-        <select id="tradeMenuType">
-          <option value="MARKET">MARKET</option>
-          <option value="LIMIT">LIMIT</option>
-        </select>
-      </div>
-      <div class="trade-form-group">
-        <label>Qty</label>
-        <input id="tradeMenuQty" type="number" min="1" step="1" value="10">
-      </div>
-    </div>
-    <div class="trade-form-row" id="tradeMenuLimitRow">
-      <div class="trade-form-group">
-        <label>Limit Price</label>
-        <input id="tradeMenuLimit" type="number" min="0.01" step="0.01" placeholder="0.00">
-      </div>
-    </div>
-    <div class="chart-trade-actions">
-      <button class="trade-btn trade-btn-submit" id="tradeMenuSubmit" type="button">Place Order</button>
-      <button class="trade-btn trade-btn-cancel" id="tradeMenuCancel" type="button">Close</button>
-    </div>
+    <div class="balance-chart-body"><canvas id="balanceChartCanvas"></canvas></div>
   </div>
-  <div id="chartTradeToast" class="chart-trade-toast" aria-live="polite"></div>
+</div>
+</div>
 
-  <script>
-    const stockBody    = document.getElementById('stockBody');
-    const statusDot    = document.getElementById('statusDot');
-    const statusText   = document.getElementById('statusText');
-    const errorBanner  = document.getElementById('errorBanner');
-    const modeBadge    = document.getElementById('modeBadge');
-    const statCount    = document.getElementById('statCount');
-    const statUpdated  = document.getElementById('statUpdated');
-    const chartPanel   = document.getElementById('chartPanel');
-    const chartTitle   = document.getElementById('chartTitle');
-    const chartSub     = document.getElementById('chartSub');
-    const chartMeta    = document.getElementById('chartMeta');
-    const rangeControls = document.getElementById('rangeControls');
-    const precisionControls = document.getElementById('precisionControls');
-    const resetZoomBtn = document.getElementById('resetZoomBtn');
-    const trendChartCanvas = document.getElementById('trendChart');
-    const chartTradeMenu = document.getElementById('chartTradeMenu');
-    const chartTradeToast = document.getElementById('chartTradeToast');
-    const tradeMenuSymbol = document.getElementById('tradeMenuSymbol');
-    const tradeMenuSide = document.getElementById('tradeMenuSide');
-    const tradeMenuType = document.getElementById('tradeMenuType');
-    const tradeMenuQty = document.getElementById('tradeMenuQty');
-    const tradeMenuLimitRow = document.getElementById('tradeMenuLimitRow');
-    const tradeMenuLimit = document.getElementById('tradeMenuLimit');
-    const tradeMenuSubmit = document.getElementById('tradeMenuSubmit');
-    const tradeMenuCancel = document.getElementById('tradeMenuCancel');
+<div class="error-banner" id="errorBanner"></div>
 
-    let stocksMeta = [];
-    let currentQuotes = {};
-    let selectedSymbol = null;
-    let selectedRange = '1M';
-    let selectedPrecision = 'day';
-    let chart = null;
-    let lastTrendSnapshotBySymbol = {};
-    let lastGoodQuotes = {};
-    let liveTradeBufferBySymbol = {};
-    let liveSecondBufferBySymbol = {};
-    let tradeToastTimer = null;
+<div class="main-layout">
+<aside class="sidebar-panel" id="sidebarPanel">
+<div class="resize-handle" id="resizeHandle"></div>
+<div class="sidebar-stack">
+<div class="table-card companies-card">
+<div class="table-header"><h2 id="companiesTitle">公司列表</h2><span class="hint" id="companiesHint">← 选择股票查看图表</span></div>
+<div class="stock-search-wrap"><input type="text" id="stockSearch" placeholder="搜索代码/名称…" autocomplete="off"></div>
+<div class="table-wrap">
+<table class="company-table">
+<thead><tr><th>公司</th><th class="right">价格</th><th class="right">涨跌</th></tr></thead>
+<tbody id="stockBody"><tr class="placeholder-row"><td colspan="3">加载市场数据中…</td></tr></tbody>
+</table>
+</div>
+</div>
+<div class="table-card widget-card">
+<div class="table-header"><h2 id="holdingsTitle">当前持仓</h2><span class="widget-title-note" id="holdingsSummary">—</span></div>
+<div class="table-wrap">
+<table class="tiny-table">
+<thead><tr><th>代码</th><th class="right">数量</th><th class="right">现价</th><th class="right">均价</th><th class="right">盈亏</th></tr></thead>
+<tbody id="holdingsBody"><tr class="placeholder-row"><td colspan="5">登录后查看持仓</td></tr></tbody>
+</table>
+</div>
+</div>
+<div class="table-card widget-card">
+<div class="table-header"><h2 id="ordersTitle">当前委托</h2><span class="widget-title-note" id="ordersSummary">—</span></div>
+<div class="table-wrap">
+<table class="tiny-table">
+<thead><tr><th>代码</th><th>方向</th><th class="right">剩余</th><th>状态</th><th></th></tr></thead>
+<tbody id="currentOrdersBody"><tr class="placeholder-row"><td colspan="5">登录后查看委托</td></tr></tbody>
+</table>
+</div>
+</div>
+</div>
+</aside>
 
-    const RANGE_OPTIONS = ['1D', '1W', '1M', '1Y', '5Y', 'YTD'];
-    const PRECISION_OPTIONS = ['minute', 'hour', 'day', 'live'];
+<section class="chart-area" style="flex-direction:column;gap:10px">
+<div class="chart-panel" id="chartPanel" style="flex:1;min-height:0">
+<div class="chart-header">
+<div class="chart-title">
+<div><h2 id="chartTitle">请选择股票</h2><div class="sub" id="chartSub">日K线 · 请选择股票和区间</div></div>
+</div>
+<div class="range-controls" id="rangeControls"></div>
+<div class="precision-controls" id="precisionControls"></div>
+<button class="action-btn" id="resetZoomBtn" type="button">重置缩放</button>
+<div class="chart-meta" id="chartMeta"></div>
+</div>
+<div class="chart-body">
+<canvas id="trendChart"></canvas>
+</div>
+</div>
+<div class="positions-widget">
+<div class="positions-header">
+<h2 id="positionsBarTitle">持仓</h2>
+<span class="hint" id="positionsBarHint">当前选股持仓</span>
+</div>
+<div class="positions-body" id="positionsBarBody"><div class="positions-empty">请选择股票查看持仓</div></div>
+</div>
+</section>
+</div>
+</div>
 
-    function fmtPrice(p) {
-      if (p == null || isNaN(p)) return '--';
-      return '$' + Number(p).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+<div id="chartTradeMenu" class="chart-trade-menu">
+<div class="chart-trade-title">Trade <span class="dim" id="tradeMenuSymbol">—</span></div>
+<div class="trade-side-toggle"><button id="tradeSideBuyBtn" class="trade-side-btn active-buy" type="button">Buy</button><button id="tradeSideSellBtn" class="trade-side-btn" type="button">Sell</button></div>
+<div class="trade-form-row"><div class="trade-form-group"><label>Side</label><select id="tradeMenuSide"><option value="BUY">BUY</option><option value="SELL">SELL</option></select></div><div class="trade-form-group"><label>Type</label><select id="tradeMenuType"><option value="MARKET">MARKET</option><option value="LIMIT">LIMIT</option></select></div><div class="trade-form-group"><label>Qty</label><input id="tradeMenuQty" type="number" min="1" step="1" value="10"></div></div>
+<div class="trade-form-row" id="tradeMenuLimitRow"><div class="trade-form-group"><label>Limit Price</label><input id="tradeMenuLimit" type="number" min="0.01" step="0.01" placeholder="0.00"></div></div>
+<div class="chart-trade-actions"><button class="trade-btn trade-btn-submit" id="tradeMenuSubmit" type="button">Place Order</button><button class="trade-btn trade-btn-cancel" id="tradeMenuCancel" type="button">Close</button></div>
+</div>
+<div id="chartTradeToast" class="chart-trade-toast"></div>
+
+<script>
+var stockBody=document.getElementById('stockBody'),statusDot=document.getElementById('statusDot'),statusText=document.getElementById('statusText'),
+errorBanner=document.getElementById('errorBanner'),modeBadge=document.getElementById('modeBadge'),
+chartPanel=document.getElementById('chartPanel'),chartTitle=document.getElementById('chartTitle'),
+chartSub=document.getElementById('chartSub'),chartMeta=document.getElementById('chartMeta'),
+rangeControls=document.getElementById('rangeControls'),precisionControls=document.getElementById('precisionControls'),
+resetZoomBtn=document.getElementById('resetZoomBtn'),trendChartCanvas=document.getElementById('trendChart'),
+chartTradeMenu=document.getElementById('chartTradeMenu'),chartTradeToast=document.getElementById('chartTradeToast'),
+tradeMenuSymbol=document.getElementById('tradeMenuSymbol'),tradeMenuSide=document.getElementById('tradeMenuSide'),
+tradeMenuType=document.getElementById('tradeMenuType'),tradeMenuQty=document.getElementById('tradeMenuQty'),
+tradeMenuLimitRow=document.getElementById('tradeMenuLimitRow'),tradeMenuLimit=document.getElementById('tradeMenuLimit'),
+tradeMenuSubmit=document.getElementById('tradeMenuSubmit'),tradeMenuCancel=document.getElementById('tradeMenuCancel'),
+tradeSideBuyBtn=document.getElementById('tradeSideBuyBtn'),tradeSideSellBtn=document.getElementById('tradeSideSellBtn'),
+holdingsBody=document.getElementById('holdingsBody'),currentOrdersBody=document.getElementById('currentOrdersBody'),
+holdingsSummary=document.getElementById('holdingsSummary'),ordersSummary=document.getElementById('ordersSummary'),
+balanceRangeControls=document.getElementById('balanceRangeControls'),langSelect=document.getElementById('langSelect'),
+balCash=document.getElementById('balCash'),balTotal=document.getElementById('balTotal'),
+balCashLabel=document.getElementById('balCashLabel'),
+balanceChartTitle=document.getElementById('balanceChartTitle'),
+stockSearch=document.getElementById('stockSearch'),
+positionsBarBody=document.getElementById('positionsBarBody'),positionsBarTitle=document.getElementById('positionsBarTitle'),positionsBarHint=document.getElementById('positionsBarHint');
+
+var stocksMeta=[],currentQuotes={},selectedSymbol=null,selectedRange='1M',selectedPrecision='day',chart=null,
+lastTrendSnapshotBySymbol={},lastGoodQuotes={},liveTradeBufferBySymbol={},liveSecondBufferBySymbol={},
+userPositionsBySymbol={},userLoggedIn=false,tradeToastTimer=null,currentLang=localStorage.getItem('lang')||'zh',
+balanceChart=null,balanceRange='1M',currentBalanceData=null;
+var BALANCE_RANGES=['1D','1W','1M','1Y','YTD'],RANGE_OPTIONS=['1D','1W','1M','1Y','5Y','YTD'],PRECISION_OPTIONS=['minute','hour','day','live'];
+
+var BALANCE_RANGE_LABELS={zh:{'1D':'日','1W':'周','1M':'月','1Y':'年','YTD':'YTD'},en:{'1D':'1D','1W':'1W','1M':'1M','1Y':'1Y','YTD':'YTD'}};
+var I18N={
+  zh:{pageTitle:'美股追踪器',pageSubtitle:'50只美股 · 实时价格趋势',navTrading:'交易',navLogin:'登录',navRegister:'注册',companiesTitle:'公司列表',companiesHint:'← 选择股票查看图表',holdingsTitle:'当前持仓',ordersTitle:'当前委托',resetZoom:'重置缩放',chartTitleDefault:'请选择股票',chartSubDefault:'日K线 · 请选择股票和区间',balCashLabel:'购买力',balanceChartTitle:'资产变化',statusStarting:'启动中…',statusLiveData:'实时数据',stockSearchPlaceholder:'搜索代码/名称…',positionsBarTitle:'持仓',positionsBarHint:'当前选股持仓',positionsEmpty:'请选择股票查看持仓',positionsNoPos:'暂无该股票持仓',positionsLogin:'登录后查看持仓',avgCost:'成本均价',curPrice:'现价',costBasis:'总成本',marketValue:'市值',shares:'股'},
+  en:{pageTitle:'US Stock Tracker',pageSubtitle:'50 major US stocks · Live price trends',navTrading:'Trading',navLogin:'Login',navRegister:'Register',companiesTitle:'Companies',companiesHint:'Select one on the left →',holdingsTitle:'Current Holdings',ordersTitle:'Current Orders',resetZoom:'Reset Zoom',chartTitleDefault:'Select a stock',chartSubDefault:'Day bars · choose a stock and range',balCashLabel:'Buying Power',balanceChartTitle:'Balance History',statusStarting:'Starting…',statusLiveData:'Live data',stockSearchPlaceholder:'Search symbol/name…',positionsBarTitle:'Position',positionsBarHint:'Selected stock position',positionsEmpty:'Select a stock to view position',positionsNoPos:'No position for this stock',positionsLogin:'Login to view positions',avgCost:'Avg Cost',curPrice:'Current',costBasis:'Cost Basis',marketValue:'Market Value',shares:'shares'}
+};
+
+function playTradeSound(){
+  try{
+    var ctx=new(window.AudioContext||window.webkitAudioContext)();
+    var osc=ctx.createOscillator();var gain=ctx.createGain();
+    osc.type='sine';osc.frequency.value=880;gain.gain.value=0.08;
+    osc.connect(gain);gain.connect(ctx.destination);osc.start();
+    gain.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.3);
+    osc.stop(ctx.currentTime+0.3)
+  }catch(e){}
+}
+
+function applyLanguage(lang){var t=I18N[lang]||I18N.en;document.documentElement.lang=lang==='zh'?'zh':'en';var s=function(id,tx){var el=document.getElementById(id);if(el)el.textContent=tx};s('pageTitle',t.pageTitle);s('pageSubtitle',t.pageSubtitle);s('navTrading',t.navTrading);s('navLogin',t.navLogin);s('navRegister',t.navRegister);s('companiesTitle',t.companiesTitle);s('companiesHint',t.companiesHint);s('holdingsTitle',t.holdingsTitle);s('ordersTitle',t.ordersTitle);s('resetZoomBtn',t.resetZoom);s('balCashLabel',t.balCashLabel);s('balanceChartTitle',t.balanceChartTitle);if(positionsBarTitle)positionsBarTitle.textContent=t.positionsBarTitle;if(positionsBarHint)positionsBarHint.textContent=t.positionsBarHint;if(stockSearch)stockSearch.placeholder=t.stockSearchPlaceholder;document.title=t.pageTitle;if(!selectedSymbol){s('chartTitle',t.chartTitleDefault);s('chartSub',t.chartSubDefault)}}
+function fmtPrice(p){if(p==null||isNaN(p))return'--';return'$'+Number(p).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function fmtPriceAbs(p){if(p==null||isNaN(p))return'\u2014';var n=Number(p);return(n>=0?'+'+n.toFixed(2):n.toFixed(2))}
+function fmtPct(v){var n=Number(v);if(!isFinite(n))return'\u2014';return(n>=0?'+':'')+n.toFixed(2)+'%'}
+function fmtPriceNumber(p){var n=Number(p);if(!isFinite(n))return null;return Number(n.toFixed(2))}
+function getLastDealPrice(q){if(!q||typeof q!=='object')return null;var n=Number(q.price);return isFinite(n)?n:null}
+function getDayOpen(q){if(!q||typeof q!=='object')return null;var n=Number(q.dayOpen);return isFinite(n)?n:null}
+function toYmd(d){var y=d.getUTCFullYear(),m=String(d.getUTCMonth()+1).padStart(2,'0'),dd=String(d.getUTCDate()).padStart(2,'0');return y+'-'+m+'-'+dd}
+function toIsoUtc(d){return d.toISOString()}
+function precisionLabel(k){var key=(k||'').toLowerCase();if(key==='live')return'LIVE (seconds)';if(key==='second')return'Second';if(key==='minute')return'Minute';if(key==='hour')return'Hour';if(key==='day')return'Day';return key||'\u2014'}
+function uiPrecisionFromApi(s,a){if((s||'').toLowerCase()==='live')return'live';return(a||s||'day').toLowerCase()}
+function formatXAxisLabel(point,pk){var d=point&&point.t?new Date(point.t):new Date((point&&point.ts||0)*1000);if(isNaN(d.getTime()))return'\u2014';var p=(pk||'day').toLowerCase();if(p==='live'||p==='second')return d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});if(p==='minute')return d.toLocaleString([],{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});if(p==='hour')return d.toLocaleString([],{month:'short',day:'2-digit',hour:'2-digit'});return d.toLocaleDateString([],{year:'2-digit',month:'short',day:'2-digit'})}
+function buildChartSub(r,p,e){e=e||'';var rt=(r||selectedRange||'1M').toUpperCase(),pt=precisionLabel(p);return rt+' view · '+pt+' precision'+(e?' · '+e:'')}
+function getPrecisionAvailability(rk){var r=(rk||'1M').toUpperCase();return{live:r==='1D'||r==='1W'||r==='1M'||r==='1Y'||r==='5Y'||r==='YTD',minute:r==='1D',hour:r!=='5Y',day:r!=='1D'}}
+function resetChartZoomIfNeeded(){if(chart&&typeof chart.resetZoom==='function')chart.resetZoom()}
+function resolveTrendDateBounds(rangeKey,precisionKey){var now=new Date(),to=toYmd(now),fromDate=new Date(now);var pk=(precisionKey||'day').toLowerCase();if(pk==='live'){return{from:toIsoUtc(new Date(now.getTime()-5*60*1000)),to:toIsoUtc(now)}}if(pk==='minute'){fromDate.setUTCDate(fromDate.getUTCDate()-7);return{from:toYmd(fromDate),to}}switch((rangeKey||'1M').toUpperCase()){case'1D':fromDate.setUTCDate(fromDate.getUTCDate()-10);break;case'1W':fromDate.setUTCDate(fromDate.getUTCDate()-45);break;case'1M':fromDate.setUTCDate(fromDate.getUTCDate()-120);break;case'1Y':fromDate.setUTCDate(fromDate.getUTCDate()-400);break;case'5Y':fromDate.setUTCDate(fromDate.getUTCDate()-2000);break;case'YTD':fromDate.setUTCMonth(0,1);break;default:fromDate.setUTCDate(fromDate.getUTCDate()-120)}return{from:toYmd(fromDate),to}}
+function getLiveBufferCandles(symbol){var tradeRows=Array.isArray(liveTradeBufferBySymbol&&liveTradeBufferBySymbol[symbol])?liveTradeBufferBySymbol[symbol]:[],secondRows=Array.isArray(liveSecondBufferBySymbol&&liveSecondBufferBySymbol[symbol])?liveSecondBufferBySymbol[symbol]:[];var points=[];if(tradeRows.length){points=tradeRows.map(function(p){var ts=Number(p.ts),px=Number(p.price);return{t:p.t||(isFinite(ts)?new Date(ts*1000).toISOString():null),ts:ts,o:px,h:px,l:px,c:px}})}else{points=secondRows.map(function(p){return{t:p.t,ts:Number(p.ts),o:Number(p.o),h:Number(p.h),l:Number(p.l),c:Number(p.c)}})}points=points.filter(function(p){return isFinite(p.ts)&&isFinite(p.o)&&isFinite(p.h)&&isFinite(p.l)&&isFinite(p.c)}).sort(function(a,b){return a.ts-b.ts});if(points.length>600)return points.slice(-600);return points}
+function showTradeToast(message,type){type=type||'success';if(!chartTradeToast)return;if(tradeToastTimer)clearTimeout(tradeToastTimer);chartTradeToast.textContent=message;chartTradeToast.className='chart-trade-toast show '+type;tradeToastTimer=setTimeout(function(){chartTradeToast.className='chart-trade-toast'},2800)}
+function closeTradeMenu(){if(!chartTradeMenu)return;chartTradeMenu.classList.remove('show')}
+function syncTradeMenuLimitVisibility(){var o=tradeMenuType&&tradeMenuType.value||'MARKET';if(tradeMenuLimitRow)tradeMenuLimitRow.style.display=o==='LIMIT'?'flex':'none'}
+function setTradeMenuSide(side){var n=(side||'').toUpperCase()==='SELL'?'SELL':'BUY';if(tradeMenuSide)tradeMenuSide.value=n;if(tradeSideBuyBtn){tradeSideBuyBtn.classList.toggle('active-buy',n==='BUY');tradeSideBuyBtn.classList.toggle('active-sell',false)}if(tradeSideSellBtn){tradeSideSellBtn.classList.toggle('active-sell',n==='SELL');tradeSideSellBtn.classList.toggle('active-buy',false)}}
+function openTradeMenuAt(opts){if(!chartTradeMenu)return;var ts=opts.symbol||selectedSymbol;if(!ts){showTradeToast('Select a stock first.','error');return}if(selectedSymbol!==ts){selectedSymbol=ts;renderTable();renderPositionBars();var meta=stocksMeta.find(function(s){return s.symbol===ts})||{name:ts,sector:''};chartTitle.textContent=ts+' \u2014 '+meta.name;chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,'sector: '+(meta.sector||'\u2014'));if(chart)refreshTrend()}var rp=fmtPriceNumber(opts.price)||fmtPriceNumber(getLastDealPrice(currentQuotes&&currentQuotes[ts]||null));tradeMenuSymbol.textContent=ts+' @ '+fmtPrice(rp);tradeMenuQty.value=String(Math.max(1,Number(opts.quantity)||10));tradeMenuType.value='MARKET';setTradeMenuSide(opts.side);tradeMenuLimit.value=rp?rp.toFixed(2):'';syncTradeMenuLimitVisibility();chartTradeMenu.classList.add('show');var mr=chartTradeMenu.getBoundingClientRect(),mg=10;var x=isFinite(opts.clientX)?opts.clientX:Math.round(window.innerWidth/2);var y=isFinite(opts.clientY)?opts.clientY:Math.round(window.innerHeight/2);if(x+mr.width+mg>window.innerWidth)x=window.innerWidth-mr.width-mg;if(y+mr.height+mg>window.innerHeight)y=window.innerHeight-mr.height-mg;x=Math.max(mg,x);y=Math.max(mg,y);chartTradeMenu.style.left=x+'px';chartTradeMenu.style.top=y+'px'}
+function openTradeMenuForChartEvent(evt){evt.preventDefault();evt.stopPropagation();if(!chartTradeMenu||!chart)return;if(!selectedSymbol){showTradeToast('Select a stock first.','error');return}var yScale=chart.scales&&chart.scales.y;var cr=chart.canvas&&chart.canvas.getBoundingClientRect?chart.canvas.getBoundingClientRect():null;var py=cr?(evt.clientY-cr.top):evt.offsetY;var ry=yScale?yScale.getValueForPixel(py):null;var cp=fmtPriceNumber(ry);var qp=fmtPriceNumber(getLastDealPrice(currentQuotes&&currentQuotes[selectedSymbol]||null));var clicked=cp||qp;if(!clicked){showTradeToast('No valid price.','error');return}var pq=Number(userPositionsBySymbol&&userPositionsBySymbol[selectedSymbol]&&userPositionsBySymbol[selectedSymbol].quantity||0);openTradeMenuAt({symbol:selectedSymbol,side:pq>0?'SELL':'BUY',quantity:10,price:clicked,clientX:evt.clientX,clientY:evt.clientY})}
+async function submitTradeFromMenu(){if(!selectedSymbol){showTradeToast('Pick a stock first.','error');return}var side=(tradeMenuSide&&tradeMenuSide.value||'').toUpperCase();var ot=(tradeMenuType&&tradeMenuType.value||'').toUpperCase();var qty=parseInt(tradeMenuQty&&tradeMenuQty.value||'0',10);var lp=fmtPriceNumber(tradeMenuLimit&&tradeMenuLimit.value);if(!isFinite(qty)||qty<=0){showTradeToast('Quantity must be > 0.','error');return}if(ot==='LIMIT'&&(!isFinite(lp)||lp<=0)){showTradeToast('Invalid limit price.','error');return}try{var res=await fetch('/api/trading/order',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbol:selectedSymbol,side:side,order_type:ot,quantity:qty,limit_price:ot==='LIMIT'?lp:null})});var data=await res.json().catch(function(){return{}});if(!res.ok||!data.success){if(res.status===401){showTradeToast('Please login first.','error');return}showTradeToast(data.error||'Order failed','error');return}closeTradeMenu();playTradeSound();showTradeToast('Order placed: '+side+' '+qty+' '+selectedSymbol+' ('+ot+')','success')}catch(err){showTradeToast('Network error.','error')}}
+function renderTable(){var filter=(stockSearch&&stockSearch.value||'').trim().toUpperCase();var rows=stocksMeta.filter(function(s){if(!filter)return true;var sym=s.symbol.toUpperCase();var nm=s.name.toUpperCase();return sym.indexOf(filter)!==-1||nm.indexOf(filter)!==-1}).map(function(s){var q=currentQuotes[s.symbol]||{},price=getLastDealPrice(q),open=getDayOpen(q),cp=null,cc='';if(price!=null&&open!=null){var raw=price-open;cc=raw>=0?'chg-pos':'chg-neg';cp=raw}else{cp=Number(q.changePercent);cc=isFinite(cp)?(cp>=0?'chg-pos':'chg-neg'):''};var sel=s.symbol===selectedSymbol?' selected':'',miss=price==null;return'<tr data-symbol="'+s.symbol+'" class="'+sel+(miss?' placeholder-row':'')+'"><td><div class="symbol-cell"><div class="symbol-info"><div class="sym">'+s.symbol+'</div><div class="nm">'+s.name+'</div></div></div></td><td class="right mono">'+fmtPrice(price)+'</td><td class="right mono '+cc+'">'+(price!=null&&open!=null?fmtPriceAbs(price-open):fmtPct(cp))+'</td></tr>'}).join('');stockBody.innerHTML=rows||'<tr class="placeholder-row"><td colspan="3">\u65E0\u5339\u914D\u7ED3\u679C</td></tr>';stockBody.querySelectorAll('tr[data-symbol]').forEach(function(tr){tr.addEventListener('click',function(){selectSymbol(tr.dataset.symbol)})})}
+function renderHoldingsWidget(positions,loggedIn){loggedIn=loggedIn!==false;if(!holdingsBody||!holdingsSummary)return;if(!loggedIn){holdingsSummary.textContent='\u672A\u767B\u5F55';holdingsBody.innerHTML='<tr class="placeholder-row"><td colspan="5">\u767B\u5F55\u540E\u67E5\u770B\u6301\u4ED3</td></tr>';userPositionsBySymbol={};if(chart)chart.draw();return}var rows=(positions||[]).filter(function(p){return(p.quantity||0)>0});userPositionsBySymbol={};rows.forEach(function(p){userPositionsBySymbol[p.symbol]=p});if(chart)chart.draw();holdingsSummary.textContent=rows.length+' \u4E2A\u6301\u4ED3';if(!rows.length){holdingsBody.innerHTML='<tr class="placeholder-row"><td colspan="5">\u6682\u65E0\u6301\u4ED3</td></tr>';return}holdingsBody.innerHTML=rows.map(function(p){var pnl=Number(p.unrealized_pnl||0),pc=pnl>=0?'chg-pos':'chg-neg';var cp=fmtPrice(p.current_price);var otType=p.order_type&&((p.order_type||'').toUpperCase()==='LIMIT')?'limit':'market';var otBadge='<span class="order-type-badge '+otType+'">'+(otType==='limit'?'LIMIT':'MARKET')+'</span>';return'<tr data-symbol="'+p.symbol+'" data-qty="'+p.quantity+'"><td class="mono"><b>'+p.symbol+'</b>'+otBadge+'</td><td class="right mono">'+p.quantity+'</td><td class="right mono">'+cp+'</td><td class="right mono">'+fmtPrice(p.avg_cost)+'</td><td class="right mono '+pc+'">'+(pnl>=0?'+':'')+fmtPrice(pnl)+'</td></tr>'}).join('')}
+function cancelOrder(orderId){if(!orderId)return;fetch('/api/trading/order/'+orderId+'/cancel',{method:'POST'}).then(function(r){return r.json()}).then(function(d){if(d.success){showTradeToast('\u5DF2\u53D6\u6D88\u8BA2\u5355 #'+orderId,'success');refreshUserWidgets()}else{showTradeToast(d.error||'\u53D6\u6D88\u5931\u8D25','error')}}).catch(function(){showTradeToast('\u7F51\u7EDC\u9519\u8BEF','error')})}
+function renderCurrentOrdersWidget(orders,loggedIn){loggedIn=loggedIn!==false;if(!currentOrdersBody||!ordersSummary)return;if(!loggedIn){ordersSummary.textContent='\u672A\u767B\u5F55';currentOrdersBody.innerHTML='<tr class="placeholder-row"><td colspan="5">\u767B\u5F55\u540E\u67E5\u770B\u59D4\u6258</td></tr>';return}var rows=orders||[];ordersSummary.textContent=rows.length+' \u7B14';if(!rows.length){currentOrdersBody.innerHTML='<tr class="placeholder-row"><td colspan="5">\u6682\u65E0\u59D4\u6258</td></tr>';return}currentOrdersBody.innerHTML=rows.map(function(o){var r=Math.max(0,(o.quantity||0)-(o.filled_quantity||0)),sc=(o.side||'').toUpperCase()==='BUY'?'tag-buy':'tag-sell';var otType=((o.order_type||'').toUpperCase()==='LIMIT'?'limit':'market');var otBadge='<span class="order-type-badge '+otType+'">'+(otType==='limit'?'LMT':'MKT')+'</span>';var canCancel=o.status==='OPEN'||o.status==='PARTIAL';var cancelBtn=canCancel?'<button class="cancel-order-btn" data-oid="'+o.id+'" title="\u53D6\u6D88">\u2716</button>':'';return'<tr><td class="mono"><b>'+o.symbol+'</b>'+otBadge+'</td><td class="'+sc+'">'+o.side+'</td><td class="right mono">'+r+'</td><td>'+o.status+'</td><td style="padding:4px 8px;text-align:center">'+cancelBtn+'</td></tr>'}).join('');currentOrdersBody.querySelectorAll('.cancel-order-btn').forEach(function(btn){btn.addEventListener('click',function(evt){evt.stopPropagation();cancelOrder(parseInt(btn.dataset.oid))})})}
+function renderPositionBars(){
+  var body=positionsBarBody;if(!body)return;
+  var t=I18N[currentLang]||I18N.zh;
+  if(!userLoggedIn){body.innerHTML='<div class="positions-empty">'+(t.positionsLogin||'登录后查看持仓')+'</div>';return}
+  if(!selectedSymbol){body.innerHTML='<div class="positions-empty">'+(t.positionsEmpty||'请选择股票查看持仓')+'</div>';return}
+  var pos=userPositionsBySymbol&&userPositionsBySymbol[selectedSymbol];
+  if(!pos||(Number(pos.quantity)||0)<=0){body.innerHTML='<div class="positions-empty">'+selectedSymbol+' '+(t.positionsNoPos||'暂无该股票持仓')+'</div>';return}
+  var qty=Number(pos.quantity)||0;
+  var avgCost=Number(pos.avg_cost)||0;
+  var quoteCP=getLastDealPrice(currentQuotes&&currentQuotes[selectedSymbol]||null);
+  var curPrice=Number(pos.current_price)||quoteCP||avgCost;
+  var costBasis=avgCost*qty;
+  var marketVal=curPrice*qty;
+  var pnl=marketVal-costBasis;
+  var pnlPct=costBasis>0?(pnl/costBasis*100):0;
+  var pnlColor=pnl>=0?'var(--blue)':'var(--red)';
+  var maxVal=Math.max(costBasis,marketVal,0.01);
+  var maxPrice=Math.max(avgCost,curPrice,0.01);
+  var costW=Math.max(2,Math.min(100,costBasis/maxVal*100));
+  var valW=Math.max(2,Math.min(100,marketVal/maxVal*100));
+  var avgW=Math.max(2,Math.min(100,avgCost/maxPrice*100));
+  var curW=Math.max(2,Math.min(100,curPrice/maxPrice*100));
+  var valClass=pnl>=0?'up':'down';
+  var priceClass=curPrice>=avgCost?'up':'down';
+  body.innerHTML='<div class="position-summary"><span class="ps-sym">'+selectedSymbol+' · '+qty+' '+(t.shares||'股')+'</span><span class="ps-pnl" style="color:'+pnlColor+'">'+(pnl>=0?'+':'')+fmtPrice(pnl)+' ('+fmtPct(pnlPct)+')</span></div>'+
+    '<div class="position-bar-group"><div class="position-bar-label"><span class="lbl">'+(t.avgCost||'成本均价')+'</span><span class="val">'+fmtPrice(avgCost)+'</span></div><div class="position-bar-track"><div class="position-bar-fill cost" style="width:'+avgW+'%"></div></div></div>'+
+    '<div class="position-bar-group"><div class="position-bar-label"><span class="lbl">'+(t.curPrice||'现价')+'</span><span class="val">'+fmtPrice(curPrice)+'</span></div><div class="position-bar-track"><div class="position-bar-fill '+priceClass+'" style="width:'+curW+'%"></div></div></div>'+
+    '<div class="position-bar-group"><div class="position-bar-label"><span class="lbl">'+(t.costBasis||'总成本')+'</span><span class="val">'+fmtPrice(costBasis)+'</span></div><div class="position-bar-track"><div class="position-bar-fill cost" style="width:'+costW+'%"></div></div></div>'+
+    '<div class="position-bar-group"><div class="position-bar-label"><span class="lbl">'+(t.marketValue||'市值')+'</span><span class="val">'+fmtPrice(marketVal)+'</span></div><div class="position-bar-track"><div class="position-bar-fill '+valClass+'" style="width:'+valW+'%"></div></div></div>';
+}
+async function refreshUserWidgets(){
+  try{
+    var pR=await fetch('/api/trading/positions');
+    var oR=await fetch('/api/trading/orders?status=OPEN,PARTIAL');
+    if(pR.status===401||oR.status===401){
+      userLoggedIn=false;userPositionsBySymbol={};
+      renderHoldingsWidget([],false);renderCurrentOrdersWidget([],false);renderPositionBars();
+      return;
     }
-    function fmtPriceNumber(p) {
-      const n = Number(p);
-      if (!Number.isFinite(n)) return null;
-      return Number(n.toFixed(2));
-    }
-    function getLastDealPrice(quote) {
-      // Use only the real backend quote schema: backend normalizes the
-      // latest deal/trade into `price`.
-      if (!quote || typeof quote !== 'object') return null;
-      const n = Number(quote.price);
-      return Number.isFinite(n) ? n : null;
-    }
-    function fmtTime(iso) {
-      if (!iso) return '—';
-      try { return new Date(iso).toLocaleTimeString(); } catch { return '—'; }
-    }
-    function toYmd(date) {
-      const y = date.getUTCFullYear();
-      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(date.getUTCDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    }
-    function toIsoUtc(date) {
-      return date.toISOString();
-    }
-    function precisionLabel(key) {
-      const k = (key || '').toLowerCase();
-      if (k === 'live') return 'LIVE (seconds)';
-      if (k === 'second') return 'Second';
-      if (k === 'minute') return 'Minute';
-      if (k === 'hour') return 'Hour';
-      if (k === 'day') return 'Day';
-      return k || '—';
-    }
-    function uiPrecisionFromApi(selected, apiPrecision) {
-      if ((selected || '').toLowerCase() === 'live') return 'live';
-      return (apiPrecision || selected || 'day').toLowerCase();
-    }
-    function formatXAxisLabel(point, precisionKey) {
-      const d = point?.t ? new Date(point.t) : new Date((point?.ts || 0) * 1000);
-      if (isNaN(d.getTime())) return '—';
-      const pk = (precisionKey || 'day').toLowerCase();
-      if (pk === 'live' || pk === 'second') {
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      }
-      if (pk === 'minute') {
-        return d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-      }
-      if (pk === 'hour') {
-        return d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit' });
-      }
-      return d.toLocaleDateString([], { year: '2-digit', month: 'short', day: '2-digit' });
-    }
-    function buildChartSub(rangeKey, precisionKey, extraText = '') {
-      const rangeText = (rangeKey || selectedRange || '1M').toUpperCase();
-      const pText = precisionLabel(precisionKey);
-      return `${rangeText} view · ${pText} precision${extraText ? ' · ' + extraText : ''}`;
-    }
-    function getPrecisionAvailability(rangeKey) {
-      const rk = (rangeKey || '1M').toUpperCase();
-      return {
-        live: rk === '1D' || rk === '1W' || rk === '1M' || rk === '1Y' || rk === '5Y' || rk === 'YTD',
-        minute: rk === '1D',
-        hour: rk !== '5Y',
-        day: rk !== '1D',
-      };
-    }
-
-    function resetChartZoomIfNeeded() {
-      if (chart && typeof chart.resetZoom === 'function') {
-        chart.resetZoom();
-      }
-    }
-    function resolveTrendDateBounds(rangeKey, precisionKey) {
-      const now = new Date();
-      const to = toYmd(now);
-      const fromDate = new Date(now);
-
-      const pk = (precisionKey || 'day').toLowerCase();
-      if (pk === 'live') {
-        // live precision: recent websocket-only rolling window (5 minutes)
-        const fromDateTime = new Date(now.getTime() - 5 * 60 * 1000);
-        return { from: toIsoUtc(fromDateTime), to: toIsoUtc(now) };
-      }
-      if (pk === 'minute') {
-        // minute precision: last 7 days
-        fromDate.setUTCDate(fromDate.getUTCDate() - 7);
-        return { from: toYmd(fromDate), to };
-      }
-
-      // Keep explicit from/to broad enough to include required trading bars.
-      switch ((rangeKey || '1M').toUpperCase()) {
-        case '1D':
-          fromDate.setUTCDate(fromDate.getUTCDate() - 10);
-          break;
-        case '1W':
-          fromDate.setUTCDate(fromDate.getUTCDate() - 45);
-          break;
-        case '1M':
-          fromDate.setUTCDate(fromDate.getUTCDate() - 120);
-          break;
-        case '1Y':
-          fromDate.setUTCDate(fromDate.getUTCDate() - 400);
-          break;
-        case '5Y':
-          fromDate.setUTCDate(fromDate.getUTCDate() - 2000);
-          break;
-        case 'YTD':
-          fromDate.setUTCMonth(0, 1);
-          break;
-        default:
-          fromDate.setUTCDate(fromDate.getUTCDate() - 120);
-      }
-
-      return { from: toYmd(fromDate), to };
-    }
-    function getLiveBufferCandles(symbol) {
-      const tradeRows = Array.isArray(liveTradeBufferBySymbol?.[symbol]) ? liveTradeBufferBySymbol[symbol] : [];
-      const secondRows = Array.isArray(liveSecondBufferBySymbol?.[symbol]) ? liveSecondBufferBySymbol[symbol] : [];
-
-      let points = [];
-      if (tradeRows.length) {
-        points = tradeRows.map(p => {
-          const ts = Number(p.ts);
-          const px = Number(p.price);
-          return {
-            t: p.t || (Number.isFinite(ts) ? new Date(ts * 1000).toISOString() : null),
-            ts,
-            o: px,
-            h: px,
-            l: px,
-            c: px,
-          };
-        });
-      } else {
-        points = secondRows.map(p => ({
-          t: p.t,
-          ts: Number(p.ts),
-          o: Number(p.o),
-          h: Number(p.h),
-          l: Number(p.l),
-          c: Number(p.c),
-        }));
-      }
-
-      points = points
-        .filter(p => Number.isFinite(p.ts) && Number.isFinite(p.o) && Number.isFinite(p.h) && Number.isFinite(p.l) && Number.isFinite(p.c))
-        .sort((a, b) => a.ts - b.ts);
-
-      // Safety cap for UI rendering.
-      if (points.length > 600) return points.slice(-600);
-      return points;
-    }
-
-    function showTradeToast(message, type = 'success') {
-      if (!chartTradeToast) return;
-      if (tradeToastTimer) clearTimeout(tradeToastTimer);
-      chartTradeToast.textContent = message;
-      chartTradeToast.className = `chart-trade-toast show ${type}`;
-      tradeToastTimer = setTimeout(() => {
-        chartTradeToast.className = 'chart-trade-toast';
-      }, 2800);
-    }
-
-    function closeTradeMenu() {
-      if (!chartTradeMenu) return;
-      chartTradeMenu.classList.remove('show');
-    }
-
-    function syncTradeMenuLimitVisibility() {
-      const orderType = tradeMenuType?.value || 'MARKET';
-      if (tradeMenuLimitRow) {
-        tradeMenuLimitRow.style.display = orderType === 'LIMIT' ? 'flex' : 'none';
-      }
-    }
-
-    function openTradeMenuForChartEvent(evt) {
-      if (!chartTradeMenu || !selectedSymbol || !chart) return;
-      evt.preventDefault();
-
-      const yScale = chart.scales?.y;
-      const rawY = yScale ? yScale.getValueForPixel(evt.offsetY) : null;
-      const chartPrice = fmtPriceNumber(rawY);
-      const quotePrice = fmtPriceNumber(getLastDealPrice(currentQuotes?.[selectedSymbol] || null));
-      const clickedPrice = chartPrice || quotePrice;
-
-      if (!clickedPrice) {
-        showTradeToast('No valid price at clicked point.', 'error');
-        return;
-      }
-
-      tradeMenuSymbol.textContent = `${selectedSymbol} @ ${fmtPrice(clickedPrice)}`;
-      tradeMenuQty.value = '10';
-      tradeMenuType.value = 'MARKET';
-      tradeMenuSide.value = 'BUY';
-      tradeMenuLimit.value = clickedPrice.toFixed(2);
-      syncTradeMenuLimitVisibility();
-
-      chartTradeMenu.classList.add('show');
-
-      const menuRect = chartTradeMenu.getBoundingClientRect();
-      const margin = 10;
-      let x = evt.clientX;
-      let y = evt.clientY;
-      if (x + menuRect.width + margin > window.innerWidth) {
-        x = window.innerWidth - menuRect.width - margin;
-      }
-      if (y + menuRect.height + margin > window.innerHeight) {
-        y = window.innerHeight - menuRect.height - margin;
-      }
-      x = Math.max(margin, x);
-      y = Math.max(margin, y);
-      chartTradeMenu.style.left = `${x}px`;
-      chartTradeMenu.style.top = `${y}px`;
-    }
-
-    async function submitTradeFromMenu() {
-      if (!selectedSymbol) {
-        showTradeToast('Pick a stock first.', 'error');
-        return;
-      }
-
-      const side = (tradeMenuSide?.value || '').toUpperCase();
-      const orderType = (tradeMenuType?.value || '').toUpperCase();
-      const quantity = parseInt(tradeMenuQty?.value || '0', 10);
-      const limitPrice = fmtPriceNumber(tradeMenuLimit?.value);
-
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        showTradeToast('Quantity must be greater than 0.', 'error');
-        return;
-      }
-      if (orderType === 'LIMIT' && (!Number.isFinite(limitPrice) || limitPrice <= 0)) {
-        showTradeToast('Limit orders require a valid limit price.', 'error');
-        return;
-      }
-
-      try {
-        const res = await fetch('/api/trading/order', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            symbol: selectedSymbol,
-            side,
-            order_type: orderType,
-            quantity,
-            limit_price: orderType === 'LIMIT' ? limitPrice : null,
-          }),
-        });
-
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.success) {
-          if (res.status === 401) {
-            showTradeToast('Please login first to place orders.', 'error');
-            return;
-          }
-          showTradeToast(data.error || 'Order failed', 'error');
-          return;
-        }
-
-        closeTradeMenu();
-        showTradeToast(`Order placed: ${side} ${quantity} ${selectedSymbol} (${orderType})`, 'success');
-      } catch (err) {
-        showTradeToast('Network error while placing order.', 'error');
-      }
-    }
-    function renderTable() {
-      const rows = stocksMeta.map(s => {
-        const q = currentQuotes[s.symbol] || {};
-        const price = getLastDealPrice(q);
-        const selected = s.symbol === selectedSymbol ? ' selected' : '';
-        const missing = price == null;
-        return `
-          <tr data-symbol="${s.symbol}" class="${selected}${missing ? ' placeholder-row' : ''}">
-            <td>
-              <div class="symbol-cell">
-                <div class="symbol-info">
-                  <div class="sym">${s.symbol}</div>
-                  <div class="nm">${s.name}</div>
-                </div>
-              </div>
-            </td>
-            <td class="right mono">${fmtPrice(price)}</td>
-          </tr>`;
-      }).join('');
-      stockBody.innerHTML = rows;
-
-      stockBody.querySelectorAll('tr[data-symbol]').forEach(tr => {
-        tr.addEventListener('click', () => selectSymbol(tr.dataset.symbol));
-      });
-    }
-
-    function updateStats() {
-      statCount.textContent = stocksMeta.length || 20;
-    }
-
-    function renderRangeControls() {
-      rangeControls.innerHTML = RANGE_OPTIONS.map(r =>
-        `<button class="range-btn${r === selectedRange ? ' active' : ''}" data-range="${r}">${r}</button>`
-      ).join('');
-
-      rangeControls.querySelectorAll('.range-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const nextRange = btn.dataset.range;
-          if (!nextRange || nextRange === selectedRange) return;
-          selectedRange = nextRange;
-          resetChartZoomIfNeeded();
-          renderRangeControls();
-          renderPrecisionControls();
-          if (selectedSymbol) {
-            const meta = stocksMeta.find(s => s.symbol === selectedSymbol) || { name: selectedSymbol, sector: '' };
-            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, `sector: ${meta.sector || '—'}`);
-            await refreshTrend();
-          }
-        });
-      });
-    }
-
-    function renderPrecisionControls() {
-      const availability = getPrecisionAvailability(selectedRange);
-      if (!availability[selectedPrecision]) {
-        // Prefer day precision whenever available so preloaded historical daily
-        // data is used by default for non-intraday ranges.
-        if (availability.day) {
-          selectedPrecision = 'day';
-        } else if (availability.live) {
-          selectedPrecision = 'live';
-        } else if (availability.minute) {
-          selectedPrecision = 'minute';
-        } else if (availability.hour) {
-          selectedPrecision = 'hour';
-        }
-      }
-
-      precisionControls.innerHTML = PRECISION_OPTIONS.map(p => {
-        const disabled = !availability[p];
-        return `<button class="precision-btn${p === selectedPrecision ? ' active' : ''}${disabled ? ' disabled' : ''}" data-precision="${p}" ${disabled ? 'disabled' : ''}>${p.toUpperCase()}</button>`;
-      }).join('');
-
-      precisionControls.querySelectorAll('.precision-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const nextPrecision = btn.dataset.precision;
-          if (!nextPrecision || nextPrecision === selectedPrecision || btn.disabled) return;
-          selectedPrecision = nextPrecision;
-          resetChartZoomIfNeeded();
-          renderPrecisionControls();
-          if (selectedSymbol) {
-            const meta = stocksMeta.find(s => s.symbol === selectedSymbol) || { name: selectedSymbol, sector: '' };
-            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, `sector: ${meta.sector || '—'}`);
-            await refreshTrend();
-          }
-        });
-      });
-    }
-
-    function applyCandleDensity(pointCount) {
-      if (!chart || !pointCount) return;
-      const plotWidth = (chart.chartArea && Number.isFinite(chart.chartArea.right - chart.chartArea.left))
-        ? (chart.chartArea.right - chart.chartArea.left)
-        : (chart.width || chart.canvas?.clientWidth || 0);
-
-      const slotWidth = plotWidth > 0 ? (plotWidth / Math.max(pointCount, 1)) : 10;
-      const bodyThickness = Math.max(2, Math.floor(slotWidth * 0.92));
-      const wickThickness = 1; // keep wick visually thin
-      chart.data.datasets[0].barThickness = wickThickness;
-      chart.data.datasets[0].maxBarThickness = wickThickness;
-      chart.data.datasets[1].barThickness = bodyThickness;
-      chart.data.datasets[1].maxBarThickness = bodyThickness;
-    }
-    function renderNumericPointsToChart(numericPoints, effectivePrecision, pointCountForMeta, rangeKeyForSub) {
-      const labels = numericPoints.map(p => formatXAxisLabel(p, effectivePrecision));
-      const prices = numericPoints.map(p => Number(p.c));
-
-      if (!prices.length) {
-        chart.data.labels = [];
-        chart.data.datasets[0].data = [];
-        chart.data.datasets[1].data = [];
-        chart.update('active');
-        chartMeta.innerHTML = `
-          <div class="meta-item"><div class="lbl">Latest</div><div class="val">No numeric data</div></div>
-          <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
-          <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
-          <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
-          <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">—</div></div>
-        `;
-        return;
-      }
-
-      const minP = Math.min(...prices);
-      const maxP = Math.max(...prices);
-      const span = Math.max(maxP - minP, 0.5);
-      const pad = span * 0.20;
-      chart.options.scales.y.min = minP - pad;
-      chart.options.scales.y.max = maxP + pad;
-
-      chart.$dailyPoints = numericPoints;
-      const wickData = numericPoints.map(p => [p.l, p.h]);
-      const bodyData = numericPoints.map(p => [Math.min(p.o, p.c), Math.max(p.o, p.c)]);
-      const bodyColors = numericPoints.map(p => (p.c >= p.o ? '#16a34a' : '#dc2626'));
-
-      applyCandleDensity(numericPoints.length);
-
-      chart.data.labels = labels;
-      chart.data.datasets[0].data = wickData;
-      chart.data.datasets[0].backgroundColor = bodyColors;
-      chart.data.datasets[0].borderColor = bodyColors;
-      chart.data.datasets[1].data = bodyData;
-      chart.data.datasets[1].backgroundColor = bodyColors;
-      chart.data.datasets[1].borderColor = bodyColors;
-      chart.update('active');
-
-      lastTrendSnapshotBySymbol[selectedSymbol] = {
-        labels: [...labels],
-        wickData: [...wickData],
-        bodyData: [...bodyData],
-        bodyColors: [...bodyColors],
-        yMin: chart.options.scales.y.min,
-        yMax: chart.options.scales.y.max,
-        points: numericPoints.map(p => ({ ...p })),
-      };
-
-      const last = numericPoints[numericPoints.length - 1];
-      const first = numericPoints[0];
-      const sessionChg = (last && first) ? (last.c - first.c) : null;
-      const chgColor = sessionChg == null ? '' : (sessionChg >= 0 ? '#16a34a' : '#dc2626');
-      const firstDate = labels[0] || '—';
-      const lastDate = labels[labels.length - 1] || '—';
-      chartSub.textContent = buildChartSub(rangeKeyForSub || selectedRange, effectivePrecision, `${firstDate} → ${lastDate}`);
-      chartMeta.innerHTML = `
-        <div class="meta-item"><div class="lbl">Latest</div><div class="val">${fmtPrice(last ? last.c : null)}</div></div>
-        <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">${fmtPrice(minP)}</div></div>
-        <div class="meta-item"><div class="lbl">Trend High</div><div class="val">${fmtPrice(maxP)}</div></div>
-        <div class="meta-item"><div class="lbl">Points</div><div class="val">${pointCountForMeta ?? numericPoints.length}</div></div>
-        <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val" style="color:${chgColor}">${sessionChg == null ? '—' : (sessionChg >= 0 ? '+' : '') + sessionChg.toFixed(2)}</div></div>
-      `;
-    }
-
-    const openPriceLinePlugin = {
-      id: 'openPriceLine',
-      afterDatasetsDraw(chartInstance) {
-        const points = chartInstance.$dailyPoints || [];
-        if (!points.length) return;
-
-        const latest = points[points.length - 1];
-        if (!latest || !Number.isFinite(latest.o)) return;
-
-        const yScale = chartInstance.scales.y;
-        const y = yScale.getPixelForValue(latest.o);
-        const { left, right, top, bottom } = chartInstance.chartArea;
-        if (!Number.isFinite(y) || y < top || y > bottom) return;
-
-        const ctx = chartInstance.ctx;
-        ctx.save();
-        ctx.strokeStyle = '#9ca3af';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([2, 4]);
-        ctx.beginPath();
-        ctx.moveTo(left, y);
-        ctx.lineTo(right, y);
-        ctx.stroke();
-        ctx.restore();
-      }
-    };
-
-    const hoverCrosshairPlugin = {
-      id: 'hoverCrosshair',
-      afterDatasetsDraw(chartInstance) {
-        const x = chartInstance.$hoverX;
-        const y = chartInstance.$hoverY;
-        if (!Number.isFinite(x) && !Number.isFinite(y)) return;
-        const { left, right, top, bottom } = chartInstance.chartArea;
-        const hasX = Number.isFinite(x) && x >= left && x <= right;
-        const hasY = Number.isFinite(y) && y >= top && y <= bottom;
-        if (!hasX && !hasY) return;
-
-        const idx = chartInstance.$hoverIndex;
-        const labels = chartInstance.data?.labels || [];
-        const hoverLabel = Number.isInteger(idx) ? labels[idx] : null;
-
-        const ctx = chartInstance.ctx;
-        ctx.save();
-        ctx.strokeStyle = 'rgba(228,233,242,0.5)';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([3, 3]);
-
-        if (hasY) {
-          ctx.beginPath();
-          ctx.moveTo(left, y);
-          ctx.lineTo(right, y);
-          ctx.stroke();
-        }
-
-        if (hasX) {
-          ctx.beginPath();
-          ctx.moveTo(x, top);
-          ctx.lineTo(x, bottom);
-          ctx.stroke();
-        }
-
-        ctx.setLineDash([]);
-
-        if (hasY) {
-          const yScale = chartInstance.scales.y;
-          const value = yScale.getValueForPixel(y);
-          if (Number.isFinite(value)) {
-            const priceText = fmtPrice(value);
-            ctx.font = '11px Inter, sans-serif';
-            ctx.textBaseline = 'middle';
-            const padX = 6;
-            const h = 18;
-            const w = ctx.measureText(priceText).width + padX * 2;
-            const boxX = Math.max(2, chartInstance.width - w - 2);
-            const boxY = Math.min(bottom - h, Math.max(top, y - h / 2));
-            ctx.fillStyle = '#2b3554';
-            ctx.fillRect(boxX, boxY, w, h);
-            ctx.fillStyle = '#e4e9f2';
-            ctx.fillText(priceText, boxX + padX, boxY + h / 2);
-          }
-        }
-
-        if (hasX && hoverLabel) {
-          ctx.font = '11px Inter, sans-serif';
-          ctx.textBaseline = 'middle';
-          const text = String(hoverLabel);
-          const padX = 7;
-          const h = 18;
-          const w = ctx.measureText(text).width + padX * 2;
-          const boxX = Math.max(left, Math.min(right - w, x - w / 2));
-          const boxY = bottom - h - 2;
-
-          ctx.fillStyle = '#2b3554';
-          ctx.fillRect(boxX, boxY, w, h);
-          ctx.fillStyle = '#e4e9f2';
-          ctx.fillText(text, boxX + padX, boxY + h / 2);
-        }
-        ctx.restore();
-      }
-    };
-
-    // ── Chart initialization ─────────────────────────────
-    function initChart() {
-      if (chart || typeof Chart === 'undefined') return;
-      const ctx = document.getElementById('trendChart').getContext('2d');
-      chart = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels: [],
-          datasets: [{
-            label: 'Wick',
-            data: [],
-            borderColor: '#16a34a',
-            backgroundColor: '#16a34a',
-            borderWidth: 0,
-            borderRadius: 0,
-            borderSkipped: false,
-            grouped: false,
-            barThickness: 1,
-            maxBarThickness: 1,
-            barPercentage: 1.0,
-            categoryPercentage: 1.0,
-          }, {
-            label: 'Body',
-            data: [],
-            borderColor: '#16a34a',
-            backgroundColor: '#16a34a',
-            borderWidth: 0,
-            borderRadius: 0,
-            borderSkipped: false,
-            grouped: false,
-            barThickness: 8,
-            maxBarThickness: 8,
-            minBarLength: 2,
-            barPercentage: 1.0,
-            categoryPercentage: 1.0,
-          }]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          animation: false,
-          onHover: (event, active, chartInstance) => {
-            chartInstance.$hoverX = Number.isFinite(event?.x) ? event.x : undefined;
-            chartInstance.$hoverY = event?.y;
-            chartInstance.$hoverIndex = active && active.length ? active[0].index : undefined;
-            chartInstance.draw();
-          },
-          interaction: { intersect: false, mode: 'index' },
-          plugins: {
-            legend: { display: false },
-            zoom: {
-              pan: {
-                enabled: true,
-                mode: 'x'
-              },
-              zoom: {
-                wheel: { enabled: true },
-                pinch: { enabled: true },
-                mode: 'x'
-              }
-            },
-            tooltip: {
-              enabled: false,
-              backgroundColor: '#171d2e',
-              borderColor: '#2b3554',
-              borderWidth: 1,
-              titleColor: '#e4e9f2',
-              bodyColor: '#e4e9f2',
-              padding: 12,
-              callbacks: {
-                label: (ctx) => {
-                  const i = ctx.dataIndex;
-                  const d = (ctx.chart.$dailyPoints || [])[i] || {};
-                  return `Open ${fmtPrice(d.o)} | Close ${fmtPrice(d.c)} | Low ${fmtPrice(d.l)} | High ${fmtPrice(d.h)}`;
-                }
-              }
-            }
-          },
-          scales: {
-            x: {
-              grid: { display: true, color: 'rgba(122,132,153,0.18)', drawBorder: false },
-              ticks: { color: '#7a8499', maxRotation: 0, autoSkipPadding: 26, font: { size: 10 }, maxTicksLimit: 6 }
-            },
-            y: {
-              display: true,
-              position: 'right',
-              grid: { display: true, color: 'rgba(122,132,153,0.18)', drawBorder: false },
-              ticks: {
-                color: '#7a8499',
-                maxTicksLimit: 6,
-                callback: (v) => Number(v).toFixed(2)
-              }
-            }
-          }
-        },
-        plugins: [openPriceLinePlugin, hoverCrosshairPlugin]
-      });
-
-      chart.canvas.addEventListener('mouseleave', () => {
-        if (!chart) return;
-        chart.$hoverX = undefined;
-        chart.$hoverY = undefined;
-        chart.$hoverIndex = undefined;
-        chart.draw();
-      });
-
-      if (resetZoomBtn) {
-        resetZoomBtn.onclick = () => {
-          if (chart && typeof chart.resetZoom === 'function') chart.resetZoom();
-        };
-      }
-    }
-
-    // Pre-initialize chart on page load (panel is always visible)
-    initChart();
-
-    if (trendChartCanvas) {
-      trendChartCanvas.addEventListener('contextmenu', openTradeMenuForChartEvent);
-    }
-    if (tradeMenuType) {
-      tradeMenuType.addEventListener('change', syncTradeMenuLimitVisibility);
-      syncTradeMenuLimitVisibility();
-    }
-    if (tradeMenuCancel) tradeMenuCancel.addEventListener('click', closeTradeMenu);
-    if (tradeMenuSubmit) tradeMenuSubmit.addEventListener('click', submitTradeFromMenu);
-
-    document.addEventListener('click', (evt) => {
-      if (!chartTradeMenu?.classList.contains('show')) return;
-      if (chartTradeMenu.contains(evt.target)) return;
-      closeTradeMenu();
-    });
-    document.addEventListener('keydown', (evt) => {
-      if (evt.key === 'Escape') closeTradeMenu();
-    });
-    window.addEventListener('resize', closeTradeMenu);
-
-    async function selectSymbol(symbol) {
-      selectedSymbol = symbol;
-      renderTable();
-      resetChartZoomIfNeeded();
-
-      const meta = stocksMeta.find(s => s.symbol === symbol) || { name: symbol, sector: '' };
-      chartTitle.textContent = `${symbol} — ${meta.name}`;
-      chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, `sector: ${meta.sector || '—'}`);
-
-      // Ensure chart exists
-      if (!chart) initChart();
-
-      await refreshTrend();
-    }
-
-    async function refreshTrend() {
-      if (!selectedSymbol || !chart) return;
-      try {
-        if (selectedPrecision === 'live') {
-          const livePoints = getLiveBufferCandles(selectedSymbol);
-          if (!livePoints.length) {
-            chartSub.textContent = buildChartSub(selectedRange, 'live', 'waiting for live buffer data');
-            chartMeta.innerHTML = `
-              <div class="meta-item"><div class="lbl">Latest</div><div class="val">—</div></div>
-              <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
-              <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
-              <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
-              <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">—</div></div>
-            `;
-            return;
-          }
-
-          renderNumericPointsToChart(livePoints, 'live', livePoints.length, selectedRange);
-          return;
-        }
-
-        const bounds = resolveTrendDateBounds(selectedRange, selectedPrecision);
-        const apiPrecision = selectedPrecision === 'live' ? 'second' : selectedPrecision;
-        const reqUrl = `/api/trend/${selectedSymbol}?range=${encodeURIComponent(selectedRange)}&precision=${encodeURIComponent(apiPrecision)}&from=${encodeURIComponent(bounds.from)}&to=${encodeURIComponent(bounds.to)}&_ts=${Date.now()}`;
-        const res = await fetch(reqUrl, { cache: 'no-store' });
-        const data = await res.json();
-        const points = data.points || [];
-        const historicalLoading = !!data.historical_loading;
-        const historicalError = data.historical_error || null;
-        const trendWarning = data.warning || null;
-
-        if (trendWarning) {
-          console.warn('Trend warning:', trendWarning);
-        }
-
-        if (!points.length) {
-          const cached = lastTrendSnapshotBySymbol[selectedSymbol];
-          if (cached && Array.isArray(cached.points) && cached.points.length) {
-            // Keep previous chart data to avoid flicker/blanking on transient live pull issues.
-            chart.data.labels = cached.labels;
-            chart.data.datasets[0].data = cached.wickData;
-            chart.data.datasets[0].backgroundColor = cached.bodyColors;
-            chart.data.datasets[0].borderColor = cached.bodyColors;
-            chart.data.datasets[1].data = cached.bodyData;
-            chart.data.datasets[1].backgroundColor = cached.bodyColors;
-            chart.data.datasets[1].borderColor = cached.bodyColors;
-            chart.options.scales.y.min = cached.yMin;
-            chart.options.scales.y.max = cached.yMax;
-            chart.$dailyPoints = cached.points;
-            chart.update('none');
-
-            chartSub.textContent = buildChartSub(
-              selectedRange,
-              selectedPrecision,
-              trendWarning || 'using last known chart data'
-            );
-            return;
-          }
-
-          chart.data.labels = [];
-          chart.data.datasets[0].data = [];
-          chart.data.datasets[1].data = [];
-          chart.options.scales.y.min = undefined;
-          chart.options.scales.y.max = undefined;
-          chart.update('active');
-
-          let latestText = '—';
-          let deltaText = '—';
-          if (historicalError) {
-            latestText = 'History error';
-            deltaText = 'Check backend logs';
-            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, 'failed to load history');
-          } else if (historicalLoading) {
-            latestText = 'Loading…';
-            deltaText = 'Please wait';
-            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, 'loading history from server…');
-          }
-
-          chartMeta.innerHTML = `
-            <div class="meta-item"><div class="lbl">Latest</div><div class="val">${latestText}</div></div>
-            <div class="meta-item"><div class="lbl">Trend Low</div><div class="val">—</div></div>
-            <div class="meta-item"><div class="lbl">Trend High</div><div class="val">—</div></div>
-            <div class="meta-item"><div class="lbl">Points</div><div class="val">0</div></div>
-            <div class="meta-item"><div class="lbl">Period &Delta;</div><div class="val">${deltaText}</div></div>
-          `;
-          if (trendWarning) {
-            chartSub.textContent = buildChartSub(selectedRange, selectedPrecision, trendWarning);
-          }
-          return;
-        }
-
-        const numericPoints = points
-          .map(p => ({
-            t: p.t,
-            ts: Number(p.ts),
-            o: Number(p.o),
-            h: Number(p.h),
-            l: Number(p.l),
-            c: Number(p.c),
-          }))
-          .filter(p => Number.isFinite(p.o) && Number.isFinite(p.h) && Number.isFinite(p.l) && Number.isFinite(p.c));
-
-        const effectivePrecision = uiPrecisionFromApi(selectedPrecision, data.precision);
-        renderNumericPointsToChart(numericPoints, effectivePrecision, points.length, data.range || selectedRange);
-      } catch (e) {
-        console.error('Trend fetch error', e);
-      }
-    }
-
-    async function fetchData() {
-      try {
-        const res = await fetch('/api/data');
-        const data = await res.json();
-        if (data.stocks) stocksMeta = data.stocks;
-
-        const incomingQuotes = data.quotes || {};
-        liveTradeBufferBySymbol = data.live_trade_buffer || liveTradeBufferBySymbol;
-        liveSecondBufferBySymbol = data.live_second_buffer || liveSecondBufferBySymbol;
-        const incomingCount = Object.keys(incomingQuotes).length;
-        const haveCachedQuotes = Object.keys(lastGoodQuotes).length > 0;
-
-        if (incomingCount > 0) {
-          currentQuotes = incomingQuotes;
-          lastGoodQuotes = incomingQuotes;
-        } else if (haveCachedQuotes) {
-          // Guard against transient empty payloads (e.g. request hit a worker
-          // with cold in-memory cache). Keep last known non-empty prices.
-          currentQuotes = lastGoodQuotes;
-        } else {
-          currentQuotes = incomingQuotes;
-        }
-
-        const mode = data.mode || 'live';
-        modeBadge.className = 'mode-badge ' + mode;
-        modeBadge.textContent = mode.toUpperCase();
-
-        if (data.error && Object.keys(currentQuotes).length === 0) {
-          statusDot.className = 'status-dot error';
-          statusText.textContent = 'Error';
-          errorBanner.textContent = 'Error: ' + data.error;
-          errorBanner.classList.add('show');
-        } else if (data.error && Object.keys(currentQuotes).length > 0) {
-          // Degraded mode: keep showing stale-but-valid table data.
-          statusDot.className = 'status-dot live';
-          statusText.textContent = 'Live data (degraded)';
-          errorBanner.textContent = 'Live update warning: ' + data.error + ' (showing last known prices)';
-          errorBanner.classList.add('show');
-        } else {
-          errorBanner.classList.remove('show');
-          statusDot.className = 'status-dot ' + mode;
-          statusText.textContent = 'Live data';
-        }
-
-        if (data.last_updated) {
-          statUpdated.textContent = fmtTime(data.last_updated);
-        }
-
-        renderTable();
-        updateStats();
-
-        if (!selectedSymbol && stocksMeta.length) {
-          await selectSymbol(stocksMeta[0].symbol);
-          return;
-        }
-
-        // If a symbol is selected, keep trying so the chart appears
-        // immediately once startup historical bootstrap completes.
-        if (selectedSymbol) {
-          await refreshTrend();
-        }
-      } catch (e) {
-        console.error('Fetch error:', e);
-        statusDot.className = 'status-dot error';
-        statusText.textContent = 'Connection error';
-      }
-    }
-
-    renderRangeControls();
-    renderPrecisionControls();
-    fetchData();
-    setInterval(fetchData, 5000);
-  </script>
+    if(!pR.ok||!oR.ok)throw new Error('Failed');
+    userLoggedIn=true;
+    var pD=await pR.json();var oD=await oR.json();
+    renderHoldingsWidget(pD.positions||[],true);renderCurrentOrdersWidget(oD.orders||[],true);renderPositionBars();
+  }catch(e){
+    userLoggedIn=false;userPositionsBySymbol={};
+    if(chart)chart.draw();
+    if(holdingsSummary)holdingsSummary.textContent='\u4E0D\u53EF\u7528';
+    if(ordersSummary)ordersSummary.textContent='\u4E0D\u53EF\u7528';
+    if(holdingsBody)holdingsBody.innerHTML='<tr class="placeholder-row"><td colspan="5">\u65E0\u6CD5\u52A0\u8F7D\u6301\u4ED3</td></tr>';
+    if(currentOrdersBody)currentOrdersBody.innerHTML='<tr class="placeholder-row"><td colspan="4">\u65E0\u6CD5\u52A0\u8F7D\u59D4\u6258</td></tr>';
+    renderPositionBars();
+  }
+}
+async function refreshBalanceHistory(){try{var res=await fetch('/api/user/balance-history?range='+encodeURIComponent(balanceRange)+'&_ts='+Date.now(),{cache:'no-store'});if(res.status===401){if(balCash)balCash.textContent='\u2014';if(balTotal)balTotal.textContent='\u2014';if(balanceChart){balanceChart.data.labels=[];balanceChart.data.datasets[0].data=[];balanceChart.update('none')}return}var data=await res.json();currentBalanceData=data;if(data.current){if(balCash)balCash.textContent=fmtPrice(data.current.cash_balance);if(balTotal)balTotal.textContent=fmtPrice(data.current.total_value)}var snaps=data.snapshots||[];if(balanceChart){var labels=snaps.map(function(s){var d=new Date(s.created_at);if(balanceRange==='1D')return d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});if(balanceRange==='1W')return d.toLocaleDateString([],{month:'short',day:'2-digit'});if(balanceRange==='1M')return d.toLocaleDateString([],{month:'short',day:'2-digit'});return d.toLocaleDateString([],{year:'2-digit',month:'short'})});var totalVals=snaps.map(function(s){return s.total_value});balanceChart.data.labels=labels;balanceChart.data.datasets[0].data=totalVals;balanceChart.update('none')}}catch(e){console.error('Balance fetch error:',e)}}
+function renderBalanceRangeControls(){if(!balanceRangeControls)return;var rl=BALANCE_RANGE_LABELS[currentLang]||BALANCE_RANGE_LABELS.zh;balanceRangeControls.innerHTML=BALANCE_RANGES.map(function(r){return'<button class="balance-range-btn'+(r===balanceRange?' active':'')+'" data-range="'+r+'">'+(rl[r]||r)+'</button>'}).join('');balanceRangeControls.querySelectorAll('.balance-range-btn').forEach(function(btn){btn.addEventListener('click',async function(){var nr=btn.dataset.range;if(!nr||nr===balanceRange)return;balanceRange=nr;renderBalanceRangeControls();await refreshBalanceHistory()})})}
+function initBalanceChart(){if(balanceChart||typeof Chart==='undefined')return;var bctx=document.getElementById('balanceChartCanvas').getContext('2d');balanceChart=new Chart(bctx,{type:'line',data:{labels:[],datasets:[{label:'Total Assets',data:[],borderColor:'#16a34a',backgroundColor:'rgba(22,163,74,0.08)',borderWidth:2,pointRadius:0,tension:0.3,fill:true}]},options:{responsive:true,maintainAspectRatio:false,animation:false,plugins:{legend:{display:false},tooltip:{backgroundColor:'#171d2e',borderColor:'#2b3554',borderWidth:1,titleColor:'#e4e9f2',bodyColor:'#e4e9f2',padding:10,callbacks:{label:function(ct){return'Total: '+fmtPrice(ct.raw)}}}},scales:{x:{grid:{display:true,color:'rgba(122,132,153,0.18)',drawBorder:false},ticks:{color:'#7a8499',maxRotation:0,autoSkipPadding:26,font:{size:9},maxTicksLimit:5}},y:{display:true,position:'right',grid:{display:true,color:'rgba(122,132,153,0.18)',drawBorder:false},ticks:{color:'#7a8499',maxTicksLimit:4,callback:function(v){return Number(v).toFixed(0)}}}}}})}
+function renderRangeControls(){rangeControls.innerHTML=RANGE_OPTIONS.map(function(r){return'<button class="range-btn'+(r===selectedRange?' active':'')+'" data-range="'+r+'">'+r+'</button>'}).join('');rangeControls.querySelectorAll('.range-btn').forEach(function(btn){btn.addEventListener('click',async function(){var nr=btn.dataset.range;if(!nr||nr===selectedRange)return;selectedRange=nr;resetChartZoomIfNeeded();renderRangeControls();renderPrecisionControls();if(selectedSymbol){var meta=stocksMeta.find(function(s){return s.symbol===selectedSymbol})||{name:selectedSymbol,sector:''};chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,'sector: '+(meta.sector||'\u2014'));await refreshTrend()}})})}
+function renderPrecisionControls(){var av=getPrecisionAvailability(selectedRange);if(!av[selectedPrecision]){if(av.day)selectedPrecision='day';else if(av.live)selectedPrecision='live';else if(av.minute)selectedPrecision='minute';else if(av.hour)selectedPrecision='hour'}precisionControls.innerHTML=PRECISION_OPTIONS.map(function(p){var d=!av[p];return'<button class="precision-btn'+(p===selectedPrecision?' active':'')+(d?' disabled':'')+'" data-precision="'+p+'"'+(d?' disabled':'')+'>'+p.toUpperCase()+'</button>'}).join('');precisionControls.querySelectorAll('.precision-btn').forEach(function(btn){btn.addEventListener('click',async function(){var np=btn.dataset.precision;if(!np||np===selectedPrecision||btn.disabled)return;selectedPrecision=np;resetChartZoomIfNeeded();renderPrecisionControls();if(selectedSymbol){var meta=stocksMeta.find(function(s){return s.symbol===selectedSymbol})||{name:selectedSymbol,sector:''};chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,'sector: '+(meta.sector||'\u2014'));await refreshTrend()}})})}
+function applyCandleDensity(pc){if(!chart||!pc)return;var pw=(chart.chartArea&&isFinite(chart.chartArea.right-chart.chartArea.left))?(chart.chartArea.right-chart.chartArea.left):(chart.width||chart.canvas&&chart.canvas.clientWidth||0);var sw=pw>0?(pw/Math.max(pc,1)):10;var bt=Math.max(2,Math.floor(sw*0.92));chart.data.datasets[0].barThickness=1;chart.data.datasets[0].maxBarThickness=1;chart.data.datasets[1].barThickness=bt;chart.data.datasets[1].maxBarThickness=bt}
+function renderNumericPointsToChart(np,ep,cm,rs){var labels=np.map(function(p){return formatXAxisLabel(p,ep)});var prices=np.map(function(p){return Number(p.c)});if(!prices.length){chart.data.labels=[];chart.data.datasets[0].data=[];chart.data.datasets[1].data=[];chart.update('active');chartMeta.innerHTML='<div class="meta-item"><div class="lbl">\u6700\u65B0</div><div class="val">\u65E0\u6570\u636E</div></div><div class="meta-item"><div class="lbl">\u6700\u4F4E</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u6700\u9AD8</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u70B9\u6570</div><div class="val">0</div></div><div class="meta-item"><div class="lbl">\u533A\u95F4\u6DA8\u8DCC</div><div class="val">\u2014</div></div>';return}var minP=Math.min.apply(null,prices);var maxP=Math.max.apply(null,prices);var span=Math.max(maxP-minP,0.5);var pad=span*0.2;chart.options.scales.y.min=minP-pad;chart.options.scales.y.max=maxP+pad;chart.$dailyPoints=np;var wd=np.map(function(p){return[p.l,p.h]});var bd=np.map(function(p){return[Math.min(p.o,p.c),Math.max(p.o,p.c)]});var bc=np.map(function(p){return p.c>=p.o?'#16a34a':'#dc2626'});applyCandleDensity(np.length);chart.data.labels=labels;chart.data.datasets[0].data=wd;chart.data.datasets[0].backgroundColor=bc;chart.data.datasets[0].borderColor=bc;chart.data.datasets[1].data=bd;chart.data.datasets[1].backgroundColor=bc;chart.data.datasets[1].borderColor=bc;chart.update('active');lastTrendSnapshotBySymbol[selectedSymbol]={labels:labels.slice(),wickData:wd.slice(),bodyData:bd.slice(),bodyColors:bc.slice(),yMin:chart.options.scales.y.min,yMax:chart.options.scales.y.max,points:np.map(function(p){return Object.assign({},p)})};var last=np[np.length-1];var first=np[0];var sc=(last&&first)?(last.c-first.c):null;var cc=sc==null?'':(sc>=0?'#16a34a':'#dc2626');var fd=labels[0]||'\u2014';var ld=labels[labels.length-1]||'\u2014';chartSub.textContent=buildChartSub(rs||selectedRange,ep,fd+' \u2192 '+ld);chartMeta.innerHTML='<div class="meta-item"><div class="lbl">\u6700\u65B0</div><div class="val">'+fmtPrice(last?last.c:null)+'</div></div><div class="meta-item"><div class="lbl">\u6700\u4F4E</div><div class="val">'+fmtPrice(minP)+'</div></div><div class="meta-item"><div class="lbl">\u6700\u9AD8</div><div class="val">'+fmtPrice(maxP)+'</div></div><div class="meta-item"><div class="lbl">\u70B9\u6570</div><div class="val">'+(cm||np.length)+'</div></div><div class="meta-item"><div class="lbl">\u533A\u95F4\u6DA8\u8DCC</div><div class="val" style="color:'+cc+'">'+(sc==null?'\u2014':(sc>=0?'+':'')+sc.toFixed(2))+'</div></div>'}
+
+var openPriceLinePlugin={id:'openPriceLine',afterDatasetsDraw:function(ci){var pts=ci.$dailyPoints||[];if(!pts.length)return;var lst=pts[pts.length-1];if(!lst||!isFinite(lst.o))return;var yScale=ci.scales.y;var y=yScale.getPixelForValue(lst.o);var ca=ci.chartArea;if(!isFinite(y)||y<ca.top||y>ca.bottom)return;var ctx=ci.ctx;ctx.save();ctx.strokeStyle='#9ca3af';ctx.lineWidth=1;ctx.setLineDash([2,4]);ctx.beginPath();ctx.moveTo(ca.left,y);ctx.lineTo(ca.right,y);ctx.stroke();ctx.restore()}};
+var hoverCrosshairPlugin={id:'hoverCrosshair',afterDatasetsDraw:function(ci){var x=ci.$hoverX,y=ci.$hoverY;if(!isFinite(x)&&!isFinite(y))return;var ca=ci.chartArea;var hx=isFinite(x)&&x>=ca.left&&x<=ca.right;var hy=isFinite(y)&&y>=ca.top&&y<=ca.bottom;if(!hx&&!hy)return;var idx=ci.$hoverIndex;var labels=ci.data&&ci.data.labels||[];var hl=Number.isInteger(idx)?labels[idx]:null;var ctx=ci.ctx;ctx.save();ctx.strokeStyle='rgba(228,233,242,0.5)';ctx.lineWidth=1;ctx.setLineDash([3,3]);if(hy){ctx.beginPath();ctx.moveTo(ca.left,y);ctx.lineTo(ca.right,y);ctx.stroke()}if(hx){ctx.beginPath();ctx.moveTo(x,ca.top);ctx.lineTo(x,ca.bottom);ctx.stroke()}ctx.setLineDash([]);if(hy){var yScale=ci.scales.y;var val=yScale.getValueForPixel(y);if(isFinite(val)){var pt=fmtPrice(val);ctx.font='11px Inter,sans-serif';ctx.textBaseline='middle';var px2=6;var h=18;var w=ctx.measureText(pt).width+px2*2;var bx=Math.max(2,ci.width-w-2);var by=Math.min(ca.bottom-h,Math.max(ca.top,y-h/2));ctx.fillStyle='#2b3554';ctx.fillRect(bx,by,w,h);ctx.fillStyle='#e4e9f2';ctx.fillText(pt,bx+px2,by+h/2)}}if(hx&&hl){ctx.font='11px Inter,sans-serif';ctx.textBaseline='middle';var tx=String(hl);var px2=7;var h=18;var w=ctx.measureText(tx).width+px2*2;var bx=Math.max(ca.left,Math.min(ca.right-w,x-w/2));var by=ca.bottom-h-2;ctx.fillStyle='#2b3554';ctx.fillRect(bx,by,w,h);ctx.fillStyle='#e4e9f2';ctx.fillText(tx,bx+px2,by+h/2)}ctx.restore()}};
+
+function initChart(){if(chart||typeof Chart==='undefined')return;var ctx=document.getElementById('trendChart').getContext('2d');chart=new Chart(ctx,{type:'bar',data:{labels:[],datasets:[{label:'Wick',data:[],borderColor:'#16a34a',backgroundColor:'#16a34a',borderWidth:0,borderRadius:0,borderSkipped:false,grouped:false,barThickness:1,maxBarThickness:1,barPercentage:1,categoryPercentage:1},{label:'Body',data:[],borderColor:'#16a34a',backgroundColor:'#16a34a',borderWidth:0,borderRadius:0,borderSkipped:false,grouped:false,barThickness:8,maxBarThickness:8,minBarLength:2,barPercentage:1,categoryPercentage:1}]},options:{responsive:true,maintainAspectRatio:false,animation:false,onHover:function(event,active,ci){ci.$hoverX=isFinite(event&&event.x)?event.x:undefined;ci.$hoverY=event&&event.y;ci.$hoverIndex=active&&active.length?active[0].index:undefined;ci.draw()},interaction:{intersect:false,mode:'index'},plugins:{legend:{display:false},zoom:{pan:{enabled:true,mode:'x'},zoom:{wheel:{enabled:true},pinch:{enabled:true},mode:'x'}},tooltip:{enabled:false,backgroundColor:'#171d2e',borderColor:'#2b3554',borderWidth:1,titleColor:'#e4e9f2',bodyColor:'#e4e9f2',padding:12,callbacks:{label:function(ctx){var i=ctx.dataIndex;var d=(ctx.chart.$dailyPoints||[])[i]||{};return'Open '+fmtPrice(d.o)+' | Close '+fmtPrice(d.c)+' | Low '+fmtPrice(d.l)+' | High '+fmtPrice(d.h)}}}},scales:{x:{grid:{display:true,color:'rgba(122,132,153,0.18)',drawBorder:false},ticks:{color:'#7a8499',maxRotation:0,autoSkipPadding:26,font:{size:10},maxTicksLimit:6}},y:{display:true,position:'right',grid:{display:true,color:'rgba(122,132,153,0.18)',drawBorder:false},ticks:{color:'#7a8499',maxTicksLimit:6,callback:function(v){return Number(v).toFixed(2)}}}}},plugins:[openPriceLinePlugin,hoverCrosshairPlugin]});chart.canvas.addEventListener('mouseleave',function(){if(!chart)return;chart.$hoverX=undefined;chart.$hoverY=undefined;chart.$hoverIndex=undefined;chart.draw()});if(resetZoomBtn)resetZoomBtn.onclick=function(){if(chart&&typeof chart.resetZoom==='function')chart.resetZoom()}}
+initChart();initBalanceChart();
+if(trendChartCanvas)trendChartCanvas.addEventListener('contextmenu',openTradeMenuForChartEvent);
+if(chartPanel)chartPanel.addEventListener('contextmenu',openTradeMenuForChartEvent);
+if(tradeMenuType){tradeMenuType.addEventListener('change',syncTradeMenuLimitVisibility);syncTradeMenuLimitVisibility()}
+if(tradeMenuCancel)tradeMenuCancel.addEventListener('click',closeTradeMenu);
+if(tradeMenuSubmit)tradeMenuSubmit.addEventListener('click',submitTradeFromMenu);
+if(tradeMenuSide)tradeMenuSide.addEventListener('change',function(){setTradeMenuSide(tradeMenuSide.value)});
+if(tradeSideBuyBtn)tradeSideBuyBtn.addEventListener('click',function(){setTradeMenuSide('BUY')});
+if(tradeSideSellBtn)tradeSideSellBtn.addEventListener('click',function(){setTradeMenuSide('SELL')});
+document.addEventListener('contextmenu',function(evt){evt.preventDefault()});
+if(holdingsBody){holdingsBody.addEventListener('contextmenu',function(evt){var tr=evt.target&&evt.target.closest&&evt.target.closest('tr[data-symbol]');if(!tr)return;evt.preventDefault();evt.stopPropagation();var sym=tr.dataset.symbol;var qty=Number(tr.dataset.qty||0);if(!sym||qty<=0){showTradeToast('No sellable quantity.','error');return}var qp=fmtPriceNumber(getLastDealPrice(currentQuotes&&currentQuotes[sym]||null));openTradeMenuAt({symbol:sym,side:'SELL',quantity:qty,price:qp,clientX:evt.clientX,clientY:evt.clientY})})}
+document.addEventListener('click',function(evt){if(!chartTradeMenu||!chartTradeMenu.classList.contains('show'))return;if(chartTradeMenu.contains(evt.target))return;closeTradeMenu()});
+document.addEventListener('keydown',function(evt){if(evt.key==='Escape')closeTradeMenu()});
+window.addEventListener('resize',closeTradeMenu);
+
+async function selectSymbol(symbol){selectedSymbol=symbol;renderTable();resetChartZoomIfNeeded();renderPositionBars();var meta=stocksMeta.find(function(s){return s.symbol===symbol})||{name:symbol,sector:''};chartTitle.textContent=symbol+' \u2014 '+meta.name;chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,'\u884C\u4E1A: '+(meta.sector||'\u2014'));if(!chart)initChart();await refreshTrend()}
+async function refreshTrend(){if(!selectedSymbol||!chart)return;try{if(selectedPrecision==='live'){var lp=getLiveBufferCandles(selectedSymbol);if(!lp.length){chartSub.textContent=buildChartSub(selectedRange,'live','\u7B49\u5F85\u5B9E\u65F6\u6570\u636E');chartMeta.innerHTML='<div class="meta-item"><div class="lbl">\u6700\u65B0</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u6700\u4F4E</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u6700\u9AD8</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u70B9\u6570</div><div class="val">0</div></div><div class="meta-item"><div class="lbl">\u533A\u95F4\u6DA8\u8DCC</div><div class="val">\u2014</div></div>';return}renderNumericPointsToChart(lp,'live',lp.length,selectedRange);return}var bounds=resolveTrendDateBounds(selectedRange,selectedPrecision);var apiPrecision=selectedPrecision==='live'?'second':selectedPrecision;var reqUrl='/api/trend/'+selectedSymbol+'?range='+encodeURIComponent(selectedRange)+'&precision='+encodeURIComponent(apiPrecision)+'&from='+encodeURIComponent(bounds.from)+'&to='+encodeURIComponent(bounds.to)+'&_ts='+Date.now();var res=await fetch(reqUrl,{cache:'no-store'});var data=await res.json();var points=data.points||[];var historicalLoading=!!data.historical_loading;var historicalError=data.historical_error||null;var trendWarning=data.warning||null;if(!points.length){var cached=lastTrendSnapshotBySymbol[selectedSymbol];if(cached&&Array.isArray(cached.points)&&cached.points.length){chart.data.labels=cached.labels;chart.data.datasets[0].data=cached.wickData;chart.data.datasets[0].backgroundColor=cached.bodyColors;chart.data.datasets[0].borderColor=cached.bodyColors;chart.data.datasets[1].data=cached.bodyData;chart.data.datasets[1].backgroundColor=cached.bodyColors;chart.data.datasets[1].borderColor=cached.bodyColors;chart.options.scales.y.min=cached.yMin;chart.options.scales.y.max=cached.yMax;chart.$dailyPoints=cached.points;chart.update('none');chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,trendWarning||'\u4F7F\u7528\u4E0A\u6B21\u5DF2\u77E5\u6570\u636E');return}chart.data.labels=[];chart.data.datasets[0].data=[];chart.data.datasets[1].data=[];chart.options.scales.y.min=undefined;chart.options.scales.y.max=undefined;chart.update('active');var lt='\u2014',dt='\u2014';if(historicalError){lt='\u5386\u53F2\u6570\u636E\u9519\u8BEF';dt='\u68C0\u67E5\u540E\u7AEF\u65E5\u5FD7';chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,'\u52A0\u8F7D\u5386\u53F2\u5931\u8D25')}else if(historicalLoading){lt='\u52A0\u8F7D\u4E2D\u2026';dt='\u8BF7\u7A0D\u7B49';chartSub.textContent=buildChartSub(selectedRange,selectedPrecision,'\u4ECE\u670D\u52A1\u5668\u52A0\u8F7D\u5386\u53F2\u4E2D\u2026')}chartMeta.innerHTML='<div class="meta-item"><div class="lbl">\u6700\u65B0</div><div class="val">'+lt+'</div></div><div class="meta-item"><div class="lbl">\u6700\u4F4E</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u6700\u9AD8</div><div class="val">\u2014</div></div><div class="meta-item"><div class="lbl">\u70B9\u6570</div><div class="val">0</div></div><div class="meta-item"><div class="lbl">\u533A\u95F4\u6DA8\u8DCC</div><div class="val">'+dt+'</div></div>';return}var numericPoints=points.map(function(p){return{t:p.t,ts:Number(p.ts),o:Number(p.o),h:Number(p.h),l:Number(p.l),c:Number(p.c)}}).filter(function(p){return isFinite(p.o)&&isFinite(p.h)&&isFinite(p.l)&&isFinite(p.c)});var effectivePrecision=uiPrecisionFromApi(selectedPrecision,data.precision);renderNumericPointsToChart(numericPoints,effectivePrecision,points.length,data.range||selectedRange)}catch(e){console.error('Trend fetch error',e)}}
+async function fetchData(){try{var res=await fetch('/api/data');var data=await res.json();if(data.stocks)stocksMeta=data.stocks;var iq=data.quotes||{};liveTradeBufferBySymbol=data.live_trade_buffer||liveTradeBufferBySymbol;liveSecondBufferBySymbol=data.live_second_buffer||liveSecondBufferBySymbol;var ic=Object.keys(iq).length;var hc=Object.keys(lastGoodQuotes).length>0;if(ic>0){currentQuotes=iq;lastGoodQuotes=iq}else if(hc){currentQuotes=lastGoodQuotes}else{currentQuotes=iq}var mode=data.mode||'live';modeBadge.className='mode-badge '+mode;modeBadge.textContent=mode.toUpperCase();if(data.error&&Object.keys(currentQuotes).length===0){statusDot.className='status-dot error';statusText.textContent='Error';errorBanner.textContent='Error: '+data.error;errorBanner.classList.add('show')}else if(data.error){statusDot.className='status-dot live';statusText.textContent='\u5B9E\u65F6\u6570\u636E (\u964D\u7EA7)';errorBanner.textContent='\u66F4\u65B0\u8B66\u544A: '+data.error;errorBanner.classList.add('show')}else{errorBanner.classList.remove('show');statusDot.className='status-dot '+mode;var t=I18N[currentLang]||I18N.en;statusText.textContent=t.statusLiveData}renderTable();await refreshUserWidgets();await refreshBalanceHistory();renderPositionBars();if(!selectedSymbol&&stocksMeta.length){await selectSymbol(stocksMeta[0].symbol);return}if(selectedSymbol)await refreshTrend()}catch(e){console.error('Fetch error:',e);statusDot.className='status-dot error';statusText.textContent='Connection error'}}
+renderRangeControls();renderPrecisionControls();renderBalanceRangeControls();
+if(langSelect){langSelect.value=currentLang;langSelect.addEventListener('change',function(){currentLang=langSelect.value;localStorage.setItem('lang',currentLang);applyLanguage(currentLang);renderBalanceRangeControls();renderPositionBars();var t=I18N[currentLang]||I18N.en;if(statusText.textContent!=='Error'&&statusText.textContent!=='Connection error')statusText.textContent=t.statusLiveData})}
+if(stockSearch)stockSearch.addEventListener('input',function(){renderTable()});
+(function(){var sp=document.getElementById('sidebarPanel'),rh=document.getElementById('resizeHandle'),isDown=false,startX=0,startW=0,nl=document.querySelector('.main-layout');if(!rh||!nl)return;rh.addEventListener('mousedown',function(e){isDown=true;startX=e.clientX;startW=nl.querySelector('.sidebar-panel').offsetWidth;document.body.style.cursor='col-resize';document.body.style.userSelect='none';e.preventDefault()});document.addEventListener('mousemove',function(e){if(!isDown)return;var w=Math.max(180,Math.min(600,startW+(e.clientX-startX)));nl.style.gridTemplateColumns=w+'px minmax(0,1fr)'});document.addEventListener('mouseup',function(){if(!isDown)return;isDown=false;document.body.style.cursor='';document.body.style.userSelect=''})})();
+applyLanguage(currentLang);fetchData();setInterval(fetchData,12000);
+</script>
 </body>
 </html>
